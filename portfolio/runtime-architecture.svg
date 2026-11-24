@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="610" viewBox="0 0 1120 610" role="img">
+  <title>Software architecture</title>
+  <desc>UML component diagram. Each sensor, control part, and actuator is its own component. The state machine shows an example, not the device states. Logging is one component.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M1 1 L11 6 L1 11" fill="none" stroke="#1a1a1a" stroke-width="1.4"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="610" fill="#ffffff"/>
+  <text x="24" y="28" fill="#1a1a1a" font-family="Arial, Helvetica, sans-serif" font-size="18">Software architecture</text>
+
+  <!-- Sensors -->
+  <g fill="#1a1a1a" stroke="#1a1a1a" font-family="Arial, Helvetica, sans-serif">
+    <rect x="20" y="48" width="240" height="460" fill="none" stroke-width="1.25" stroke-dasharray="5 4"/>
+    <rect x="20" y="48" width="78" height="22" fill="#ffffff" stroke-width="1.25"/>
+    <text x="30" y="64" fill="#1a1a1a" stroke="none" font-size="13">Sensors</text>
+
+    <g font-size="12">
+      <rect x="36" y="84" width="208" height="88" fill="#ffffff" stroke-width="1.25"/>
+      <text x="48" y="106" stroke="none" font-style="italic">&#171;component&#187;</text>
+      <text x="48" y="128" stroke="none" font-size="14" font-style="normal">Temperature array</text>
+      <text x="48" y="150" stroke="none" font-size="12" fill="#333333">12 channels, 3 ADCs</text>
+
+      <rect x="36" y="184" width="208" height="88" fill="#ffffff" stroke-width="1.25"/>
+      <text x="48" y="214" stroke="none" font-style="italic">&#171;component&#187;</text>
+      <text x="48" y="238" stroke="none" font-size="14" font-style="normal">Flow</text>
+
+      <rect x="36" y="284" width="208" height="88" fill="#ffffff" stroke-width="1.25"/>
+      <text x="48" y="314" stroke="none" font-style="italic">&#171;component&#187;</text>
+      <text x="48" y="338" stroke="none" font-size="14" font-style="normal">Differential pressure</text>
+
+      <rect x="36" y="384" width="208" height="88" fill="#ffffff" stroke-width="1.25"/>
+      <text x="48" y="414" stroke="none" font-style="italic">&#171;component&#187;</text>
+      <text x="48" y="438" stroke="none" font-size="14" font-style="normal">Digital interlocks</text>
+    </g>
+  </g>
+
+  <!-- Control -->
+  <g fill="#1a1a1a" stroke="#1a1a1a" font-family="Arial, Helvetica, sans-serif">
+    <rect x="308" y="48" width="568" height="460" fill="none" stroke-width="1.25" stroke-dasharray="5 4"/>
+    <rect x="308" y="48" width="74" height="22" fill="#ffffff" stroke-width="1.25"/>
+    <text x="318" y="64" fill="#1a1a1a" stroke="none" font-size="13">Control</text>
+
+    <rect x="324" y="230" width="146" height="96" fill="#ffffff" stroke-width="1.25"/>
+    <text x="336" y="252" stroke="none" font-size="12" font-style="italic">&#171;component&#187;</text>
+    <text x="336" y="274" stroke="none" font-size="14" font-style="normal">I/O</text>
+    <text x="336" y="296" stroke="none" font-size="12" fill="#333333">sensor reads</text>
+
+    <rect x="502" y="224" width="180" height="108" fill="#ffffff" stroke-width="1.25"/>
+    <text x="514" y="246" stroke="none" font-size="12" font-style="italic">&#171;component&#187;</text>
+    <text x="514" y="268" stroke="none" font-size="14" font-style="normal">Main</text>
+    <text x="514" y="292" stroke="none" font-size="12" fill="#333333">UI, safety, flow loop</text>
+
+    <rect x="714" y="230" width="146" height="96" fill="#ffffff" stroke-width="1.25"/>
+    <text x="726" y="252" stroke="none" font-size="12" font-style="italic">&#171;component&#187;</text>
+    <text x="726" y="274" stroke="none" font-size="14" font-style="normal">Stepper</text>
+    <text x="726" y="296" stroke="none" font-size="12" fill="#333333">pump pulses</text>
+
+    <rect x="324" y="356" width="180" height="124" fill="#ffffff" stroke-width="1.25"/>
+    <text x="336" y="376" stroke="none" font-size="12" font-style="italic">&#171;component&#187;</text>
+    <text x="336" y="396" stroke="none" font-size="14" font-style="normal">State machine</text>
+    <text x="452" y="396" stroke="none" font-size="12" font-style="italic" fill="#555555">example</text>
+    <rect x="340" y="418" width="64" height="30" rx="15" fill="#ffffff" stroke-width="1.25"/>
+    <text x="372" y="433" stroke="none" font-size="13" text-anchor="middle" dominant-baseline="middle">Idle</text>
+    <rect x="430" y="418" width="64" height="30" rx="15" fill="#ffffff" stroke-width="1.25"/>
+    <text x="462" y="433" stroke="none" font-size="13" text-anchor="middle" dominant-baseline="middle">Active</text>
+    <path d="M404 433 H428" fill="none" stroke-width="1.25" marker-end="url(#arrow)"/>
+  </g>
+
+  <!-- Actuators -->
+  <g fill="#1a1a1a" stroke="#1a1a1a" font-family="Arial, Helvetica, sans-serif">
+    <rect x="908" y="48" width="188" height="420" fill="none" stroke-width="1.25" stroke-dasharray="5 4"/>
+    <rect x="908" y="48" width="88" height="22" fill="#ffffff" stroke-width="1.25"/>
+    <text x="918" y="64" fill="#1a1a1a" stroke="none" font-size="13">Actuators</text>
+
+    <rect x="920" y="230" width="164" height="96" fill="#ffffff" stroke-width="1.25"/>
+    <text x="932" y="260" stroke="none" font-size="12" font-style="italic">&#171;component&#187;</text>
+    <text x="932" y="284" stroke="none" font-size="14" font-style="normal">Peristaltic pump</text>
+
+    <rect x="920" y="352" width="164" height="88" fill="#ffffff" stroke-width="1.25"/>
+    <text x="932" y="378" stroke="none" font-size="12" font-style="italic">&#171;component&#187;</text>
+    <text x="932" y="402" stroke="none" font-size="14" font-style="normal">Cooling compressor</text>
+  </g>
+
+  <!-- Session log -->
+  <rect x="502" y="528" width="180" height="64" fill="#ffffff" stroke="#1a1a1a" stroke-width="1.25"/>
+  <text x="514" y="550" fill="#1a1a1a" font-family="Arial, Helvetica, sans-serif" font-size="12" font-style="italic">&#171;component&#187;</text>
+  <text x="514" y="572" fill="#1a1a1a" font-family="Arial, Helvetica, sans-serif" font-size="14">Session log</text>
+
+  <!-- Connectors -->
+  <g fill="none" stroke="#1a1a1a" stroke-width="1.25">
+    <path d="M278 128 V428"/>
+    <path d="M244 128 H278"/>
+    <path d="M244 228 H278"/>
+    <path d="M244 328 H278"/>
+    <path d="M244 428 H278"/>
+    <path d="M278 278 H324" marker-end="url(#arrow)"/>
+    <path d="M470 278 H502" marker-end="url(#arrow)"/>
+    <path d="M682 278 H714" marker-end="url(#arrow)"/>
+    <path d="M860 278 H920" marker-end="url(#arrow)"/>
+    <path d="M660 332 V396 H920" marker-end="url(#arrow)"/>
+    <path d="M592 332 V528" marker-end="url(#arrow)"/>
+  </g>
+</svg>

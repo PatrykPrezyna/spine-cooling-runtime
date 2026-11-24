@@ -374,30 +374,50 @@ class FaultHelpDialog(QDialog):
             }
         """)
 
+        self._sections = list(sections)
+        self._index = 0
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 12)
         layout.setSpacing(10)
 
-        if len(sections) == 1:
-            heading = sections[0][0]
-        else:
-            heading = f"{len(sections)} active errors"
-        title_label = QLabel(heading)
-        title_label.setObjectName("faultTitle")
-        title_label.setWordWrap(True)
-        layout.addWidget(title_label)
+        self._count_label = QLabel("")
+        self._count_label.setStyleSheet(
+            "QLabel { color: #5c6b76; font-size: 14px; font-weight: 700; background: transparent; }"
+        )
+        self._count_label.setVisible(len(self._sections) > 1)
+        layout.addWidget(self._count_label)
 
-        body = QLabel(self._sections_html(sections, show_titles=len(sections) > 1))
-        body.setTextFormat(Qt.TextFormat.RichText)
-        body.setWordWrap(True)
-        body.setAlignment(Qt.AlignmentFlag.AlignTop)
-        body.setStyleSheet("QLabel { background: transparent; color: #1b2430; }")
+        self._title_label = QLabel("")
+        self._title_label.setObjectName("faultTitle")
+        self._title_label.setWordWrap(True)
+        layout.addWidget(self._title_label)
+
+        self._body = QLabel("")
+        self._body.setTextFormat(Qt.TextFormat.RichText)
+        self._body.setWordWrap(True)
+        self._body.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self._body.setStyleSheet("QLabel { background: transparent; color: #1b2430; }")
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setWidget(body)
+        scroll.setWidget(self._body)
         layout.addWidget(scroll, 1)
+
+        if len(self._sections) > 1:
+            nav = QHBoxLayout()
+            nav.setSpacing(12)
+            self._prev_button = QPushButton("Previous")
+            self._next_button = QPushButton("Next")
+            for button in (self._prev_button, self._next_button):
+                button.setMinimumHeight(64)
+                button.setStyleSheet(self._NAV_BUTTON_STYLE)
+            self._prev_button.clicked.connect(self._show_previous)
+            self._next_button.clicked.connect(self._show_next)
+            nav.addWidget(self._prev_button, 1)
+            nav.addWidget(self._next_button, 1)
+            layout.addLayout(nav)
 
         close_button = QPushButton("Close")
         close_button.setMinimumHeight(48)
@@ -414,6 +434,44 @@ class FaultHelpDialog(QDialog):
         """)
         close_button.clicked.connect(self.accept)
         layout.addWidget(close_button)
+        self._show_current()
+
+    _NAV_BUTTON_STYLE = """
+        QPushButton {
+            background-color: #ffffff;
+            color: #0e3a42;
+            font-size: 20px;
+            font-weight: 700;
+            border: 2px solid #0e6a76;
+            border-radius: 12px;
+        }
+        QPushButton:pressed { background-color: #d7e8eb; }
+        QPushButton:disabled {
+            background-color: #eef2f4;
+            color: #9aa6ae;
+            border: 2px solid #d5dee3;
+        }
+    """
+
+    def _show_previous(self) -> None:
+        if self._index > 0:
+            self._index -= 1
+            self._show_current()
+
+    def _show_next(self) -> None:
+        if self._index < len(self._sections) - 1:
+            self._index += 1
+            self._show_current()
+
+    def _show_current(self) -> None:
+        title, causes, steps = self._sections[self._index]
+        count = len(self._sections)
+        if count > 1:
+            self._count_label.setText(f"Error {self._index + 1} of {count}")
+            self._prev_button.setEnabled(self._index > 0)
+            self._next_button.setEnabled(self._index < count - 1)
+        self._title_label.setText(title)
+        self._body.setText(self._help_html(causes, steps))
 
     @staticmethod
     def _help_html(causes: tuple[str, ...], steps: tuple[str, ...]) -> str:
@@ -433,26 +491,6 @@ class FaultHelpDialog(QDialog):
             "What to do</p>"
             f"<ol style='font-size:14px;line-height:1.35;'>{step_items}</ol>"
         )
-
-    @classmethod
-    def _sections_html(
-        cls,
-        sections: list[tuple[str, tuple[str, ...], tuple[str, ...]]],
-        show_titles: bool,
-    ) -> str:
-        parts: list[str] = []
-        for index, (title, causes, steps) in enumerate(sections):
-            if index:
-                parts.append(
-                    "<hr style='border:none;border-top:1px solid #e2e8f0;margin:16px 0;'/>"
-                )
-            if show_titles:
-                parts.append(
-                    "<p style='font-size:16px;font-weight:700;color:#7e3f26;"
-                    f"margin:0 0 8px 0;'>{_html_escape(title)}</p>"
-                )
-            parts.append(cls._help_html(causes, steps))
-        return "".join(parts)
 
 
 # Discrete setpoints on the service-tab flow slider (10, 20, 30, ... ml/min).
@@ -3929,6 +3967,9 @@ class PressureServiceTab(TemperatureGraphTab):
             series_formats=series_formats,
             default_unit="bar",
             default_format="{:.2f}",
+            # Names plus a value ("Catheter Out  1.03 bar") do not fit the
+            # shared 150 px graph column, so this page uses a wider one.
+            right_column_width=220,
         )
         self.pressure_values = {
             name: float("nan") for name in self.pressure_sensor_names

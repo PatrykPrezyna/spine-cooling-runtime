@@ -33,6 +33,7 @@ from ads1115_pressure_reader import (  # noqa: E402
 )
 
 from config_sections import pressure_cfg  # noqa: E402
+from sensor_injection import pressure_labels_from_config  # noqa: E402
 
 
 # Calibration anchors (must match example + config.yaml).
@@ -133,6 +134,12 @@ class ConfigCalibrationTests(unittest.TestCase):
                 "Catheter In",
                 "Catheter Out",
             ],
+        )
+        self.assertEqual(list(pressure_cfg(config)["channels"]), [0, 1, 2, 3])
+        self.assertEqual(pressure_cfg(config)["i2c_addresses"], [0x4A, 0x4B])
+        self.assertEqual(
+            pressure_labels_from_config(config),
+            ["Pump In", "Pump Out", "Catheter In", "Catheter Out"],
         )
 
 

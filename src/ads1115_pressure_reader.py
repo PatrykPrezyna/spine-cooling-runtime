@@ -3,12 +3,14 @@
 Each sensor uses one differential pair (two analog inputs), so one chip
 serves two sensors:
 
-    channel 0 → address[0] (i2c-1 0x48, pump), P0-P1
-    channel 1 → address[0] (i2c-1 0x48, pump), P2-P3
-    channel 2 → address[1], P0-P1
-    channel 3 → address[1], P2-P3
+    channel 0 → address[0] (i2c-1 0x4A, pump), P0-P1
+    channel 1 → address[0] (i2c-1 0x4A, pump), P2-P3
+    channel 2 → address[1] (i2c-1 0x4B, catheter), P0-P1
+    channel 3 → address[1] (i2c-1 0x4B, catheter), P2-P3
 
-i2c-1 0x49 is the reserve thermistor chip, not a pressure address.
+These chips are not the thermistor converters. Temperatures use i2c-1
+0x48/0x49 and i2c-6 0x4A/0x4B. A missing catheter chip does not drop the
+pump chip; each address is opened on its own.
 
 Conversion matches the simple example: linear mV → bar.
 The calibration anchors are the original sensor points (-11.5 psi / 75.0 psi).
@@ -100,16 +102,20 @@ class ADS1115PressureReader:
 
             self._i2c = busio.I2C(board.SCL, board.SDA)
             ads_by_address: Dict[int, object] = {}
+            errors: list[str] = []
 
             for address in self.i2c_addresses:
-                ads = ADS.ADS1115(self._i2c, address=address)
-                ads.gain = self.gain
-                ads.mode = Mode.SINGLE
                 try:
-                    ads.data_rate = self.data_rate
-                except Exception:
-                    pass
-                ads_by_address[address] = ads
+                    ads = ADS.ADS1115(self._i2c, address=address)
+                    ads.gain = self.gain
+                    ads.mode = Mode.SINGLE
+                    try:
+                        ads.data_rate = self.data_rate
+                    except Exception:
+                        pass
+                    ads_by_address[address] = ads
+                except Exception as exc:
+                    errors.append(f"0x{address:X}: {exc}")
 
             for channel in self.channels:
                 if channel < 0 or channel >= 4:
@@ -124,8 +130,13 @@ class ADS1115PressureReader:
                 )
 
             self.is_initialized = bool(self._analog_inputs)
+            if errors:
+                self.last_error = "; ".join(errors)
             if not self.is_initialized:
-                self.last_error = "No valid ADS1115 differential pressure channels configured"
+                self.last_error = (
+                    self.last_error
+                    or "No valid ADS1115 differential pressure channels configured"
+                )
         except Exception as exc:
             self.last_error = f"ADS1115 pressure initialization failed: {exc}"
 
@@ -144,14 +155,14 @@ class ADS1115PressureReader:
         raw = ps_cfg.get("i2c_addresses")
         if raw is None:
             single = ps_cfg.get("i2c_address")
-            raw = [single] if single is not None else [0x48]
+            raw = [single] if single is not None else [0x4A, 0x4B]
         addresses: List[int] = []
         for item in raw:
             try:
                 addresses.append(int(item))
             except (TypeError, ValueError):
                 continue
-        return addresses or [0x48]
+        return addresses or [0x4A, 0x4B]
 
     @staticmethod
     def _parse_labels(ps_cfg: dict) -> Dict[int, str]:
