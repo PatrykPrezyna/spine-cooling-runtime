@@ -37,8 +37,8 @@ actuators:
     relay_pin: 19
     heat_ex_labels:
     - Coolplate 1
-    off_below_temp_c: -20.0
-    on_above_temp_c: -19.9
+    off_below_temp_c: -5.0
+    on_above_temp_c: 0.1
     min_off_before_on_s: 60
   ups:
     remote_pin: 4
@@ -126,19 +126,29 @@ sensors:
     capture_rate_hz: 100
     data_rate: 860
     i2c_addresses:
-    - 74   # 0x4A — Pump In (P0-P1), Pump Out (P2-P3)
-    - 75   # 0x4B — Catheter In (P0-P1), Catheter Out (P2-P3)
+    - 74
+    - 75
     gain: 16
     channels:
     - 0
     - 1
     - 2
     - 3
+    - 4
     labels:
       0: Pump In
       1: Pump Out
       2: Catheter In
       3: Catheter Out
+      # Channel 4 is CSF pressure. Animal study only; not part of the clinical device.
+      4: CSF
+    # CSF (channel 4) is animal-study only. Spare ADS1115 on I2C bus 6, 0x48, P0-P1.
+    channel_configs:
+      4:
+        i2c_bus: 6
+        i2c_address: 72
+        diff_pair: 0
+        animal_study_only: true
     calibration:
       mv_lo: -14.858
       bar_lo: -0.792897
@@ -206,6 +216,7 @@ simulation:
     Pump Out: 2.07
     Catheter In: 1.38
     Catheter Out: 1.03
+    CSF: 0.02
   thermistors:
     Tip: 36.5
     Cartrige Out: 22.0

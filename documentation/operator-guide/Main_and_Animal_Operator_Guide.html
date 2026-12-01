@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Main screen and animal study — Spine Cooling Runtime</title>
+  <link rel="stylesheet" href="../docs.css" />
+</head>
+<body class="doc-operator">
+<div class="sheet">
+
+<header>
+  <h1>Main screen and animal study</h1>
+  <p>Revision A &nbsp;·&nbsp; 1 December 2026 &nbsp;·&nbsp; Spine Cooling Runtime</p>
+  <nav class="docs">
+    <a href="Spine_Cooling_Operator_Guide.html">Operator guide</a>
+    <a href="Main_and_Animal_Operator_Guide.html">Main and animal study</a>
+    <a href="../verification/Verification_Protocol.html">Verification documentation</a>
+  </nav>
+</header>
+
+<p>
+  This guide covers two screens: the main treatment page, and the animal-study page opened
+  from the <strong>ANIMAL</strong> button. Expert monitoring and service controls are in the
+  <a href="Spine_Cooling_Operator_Guide.html">operator guide</a>.
+</p>
+<p>
+  This is a prototype reference. It is not a certified instructions-for-use document.
+  The animal-study page is not part of the clinical device and must not be used for a patient session.
+</p>
+
+<h2>Main screen</h2>
+<p>
+  The main screen is the treatment page. The graph shows setpoint, CSF (Tip), and catheter input.
+  The large number on the right is CSF temperature. The number under it is the setpoint.
+  Change the setpoint with <strong>+</strong> and <strong>−</strong> (30–35 °C, steps of 0.2 °C).
+</p>
+<ol>
+  <li>The device enters <em>Cooling</em> by itself. The compressor cools the plate.</li>
+  <li>Seat the cartridge until it is in place, and fill until both level readings are OK.</li>
+  <li>Place the catheter and set the CSF target.</li>
+  <li>Press <strong>START COOLING</strong>. The pump runs toward the setpoint. The same button becomes <strong>STOP COOLING</strong> while pumping.</li>
+</ol>
+<p>
+  The status bar along the top shows the state (Ready, Cooling, Pumping, or Error), a short info
+  message, the software version, and the session time in minutes. The info message is the shorter
+  box next to the state. <strong>ANIMAL</strong> is the button at the top-right corner.
+</p>
+
+<figure>
+  <p class="shot-title">Main screen — Ready</p>
+  <img src="screenshots/01_main_ready.png" alt="Main screen in the Ready state. START COOLING cannot be pressed." />
+  <figcaption>START COOLING stays unusable until the cartridge is seated and both level switches are OK.</figcaption>
+</figure>
+
+<figure>
+  <p class="shot-title">Main screen — Cooling</p>
+  <img src="screenshots/02_main_cooling.png" alt="Main screen in the Cooling state. START COOLING can be pressed." />
+  <figcaption>Place the catheter, set the CSF target, then press START COOLING.</figcaption>
+</figure>
+
+<h3>Errors and warnings on the main screen</h3>
+<p>
+  A <strong>stop</strong> fault shows <em>Error</em> in the status bar, stops the pump, and puts the
+  message in the info box. Tap the message (ⓘ) for causes and recovery steps. Press
+  <strong>ACKNOWLEDGE ERROR</strong> only after the cause has cleared. A <strong>warning</strong>
+  is a yellow banner and does not stop the session.
+</p>
+
+<figure>
+  <p class="shot-title">Main screen — Error</p>
+  <img src="screenshots/03_main_error.png" alt="Main screen in the Error state with the acknowledge button." />
+  <figcaption>The acknowledge button can be pressed only after the fault condition has cleared.</figcaption>
+</figure>
+
+<figure>
+  <p class="shot-title">Error help</p>
+  <img src="screenshots/04_error_help.png" alt="Help window listing probable causes and recovery steps." />
+  <figcaption>Close the sheet, fix the cause, then press ACKNOWLEDGE ERROR. The full fault list is in the operator guide.</figcaption>
+</figure>
+
+<figure>
+  <p class="shot-title">Main screen — warning</p>
+  <img src="screenshots/05_main_warning.png" alt="Main screen with a yellow warning banner." />
+  <figcaption>Warnings stay on screen until the condition clears. Cooling can continue.</figcaption>
+</figure>
+
+<h2>Animal study</h2>
+<p>
+  Press <strong>ANIMAL</strong> in the top-right corner. The treatment buttons are hidden on this page.
+  The house button in the header returns to the main screen. Nothing on this page starts or stops
+  the pump.
+</p>
+<p>
+  The page has three tabs: Temperature, Pressure, and Experiment.
+</p>
+
+<h3>Temperature</h3>
+<p>
+  One graph, with a switch for each trace on the right. The time window and the &lt; &gt; buttons
+  move along the same history as the other graphs.
+</p>
+<table>
+  <thead>
+    <tr>
+      <th>Trace</th>
+      <th>What it is</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Tip</td>
+      <td>CSF temperature at the catheter tip. Same reading as the large number on the main screen.</td>
+    </tr>
+    <tr>
+      <td>Catheter In</td>
+      <td>Temperature of the coolant entering the catheter.</td>
+    </tr>
+    <tr>
+      <td>Animal 1 – Animal 4</td>
+      <td>The four animal temperature probes.</td>
+    </tr>
+    <tr>
+      <td>Nasal</td>
+      <td>Nasal temperature. For now this trace is the Reserve 1 probe.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h3>Pressure</h3>
+<p>
+  Pressures are in bar. Two traces:
+</p>
+<ul>
+  <li><strong>CSF</strong> — cerebrospinal-fluid pressure from the animal-study sensor. This sensor is not part of the clinical device.</li>
+  <li><strong>Perfusion</strong> — reserved for perfusion pressure. The sensor is not chosen yet, so this trace stays empty.</li>
+</ul>
+
+<h3>Experiment</h3>
+<p>
+  The anesthesiologist works down the list during the study. Press <strong>Acknowledge</strong> when a
+  step is done. The button changes to <strong>Done</strong> and cannot be pressed again. Each
+  acknowledgement is written to the session status log.
+</p>
+<ol>
+  <li>Confirm a fluoroscopy image was taken before the experiment starts.</li>
+  <li>Place the CSF transducer at the right height and take a picture to confirm.</li>
+  <li>Take a fluoroscopy image at the end of the procedure.</li>
+</ol>
+<p>
+  Comments go in the box at the bottom. Press <strong>Add comment</strong> (or Enter). The line
+  “Comment saved to the status log” means the note was written. An empty box asks you to type a
+  comment first. Comments and acknowledged steps are stored with the other session events in the
+  status log, not in the temperature file.
+</p>
+
+<h2>Not in this guide</h2>
+<p>
+  Temperature, pressure, power, and status plots for the clinical sensors, and manual pump or
+  compressor control, are in the
+  <a href="Spine_Cooling_Operator_Guide.html">operator guide</a>.
+</p>
+
+<p class="foot">Prototype — not a certified IFU. Animal study only on the ANIMAL page.</p>
+
+</div>
+</body>
+</html>

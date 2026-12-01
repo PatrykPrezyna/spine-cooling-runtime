@@ -5,15 +5,17 @@ Contains the application window (`AppWindow`) and its primary
 visualization/control widget (`MainScreenWidget`), plus the tab widgets used
 by the two sub-pages.
 
-`AppWindow` shows exactly one of three pages:
+`AppWindow` shows exactly one of four pages:
 
 - Main: trend graph, CSF/setpoint readouts and the cooling action buttons
-  (`MainScreenWidget`). Its only exit is the expert page.
+  (`MainScreenWidget`). Unchanged by the animal-study page.
 - Expert: monitoring only — Temperature (`TemperatureGraphTab`), Pressure and
   Flow (`PressureServiceTab`), Power (`PowerGraphTab`), Status (`Service2Tab`).
 - Service: acts on the hardware — Manual Operation (`ServiceTab`).
   Only the expert tab row links to it, so it stays one step away from
   the main page.
+- Animal study: temperatures, CSF pressure, and the experiment checklist.
+  Opened from the ANIMAL button in the header. Not part of the clinical device.
 """
 
 import math
@@ -36,6 +38,12 @@ from cooling_power import (
     cartridge_cooling_power_w,
     catheter_cooling_power_w,
 )
+from ads1115_pressure_reader import ANIMAL_STUDY_CSF_CHANNEL
+from animal_study import (
+    ANIMAL_STUDY_STEPS,
+    PERFUSION_SERIES,
+    animal_study_temperature_sources,
+)
 from config_sections import actuator_device, digital_sensor_entries
 from fault_catalog import FaultCode, get_fault, operator_help_sections, stop_priority
 from graph_history import (
@@ -55,6 +63,7 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QPushButton,
     QVBoxLayout, QHBoxLayout, QWidget,
     QLabel, QGridLayout, QGroupBox, QSlider, QComboBox, QStackedWidget, QCheckBox,
+    QLineEdit,
     QSizePolicy, QTabBar, QTabWidget, QSpinBox, QDoubleSpinBox,
     QDialog, QScrollArea, QFrame,
 )
@@ -3914,7 +3923,11 @@ class TemperatureGraphTab(QWidget):
 
 
 class PressureServiceTab(TemperatureGraphTab):
-    """Pressure and Flow graph: pressure sensors (bar) plus pump flow (ml/min)."""
+    """Pressure and Flow graph: pressure sensors (bar) plus pump flow (ml/min).
+
+    The CSF series is the animal-study pressure sensor. It is not part of
+    the clinical device; it is listed here with the other pressures.
+    """
 
     # Short enough to fit the shared control column next to its value + unit.
     PUMP_FLOW_SERIES = "Flow"
@@ -4199,8 +4212,118 @@ class PowerGraphTab(TemperatureGraphTab):
         self.add_sample(series_values)
 
 
+class AnimalExperimentTab(QWidget):
+    """Guided animal-study checklist. Not part of the clinical device.
+
+    Acknowledged steps and free-text comments are handed to
+    ``on_note(event, message)`` so the host can append them to the status log.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.on_note: Optional[Callable[[str, str], None]] = None
+        self.notes: list[tuple[str, str]] = []
+        self._step_buttons: list[QPushButton] = []
+        self._acknowledged = [False] * len(ANIMAL_STUDY_STEPS)
+        self._build()
+
+    def _build(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(8, 4, 8, 8)
+        layout.setSpacing(8)
+
+        intro = QLabel("Animal study only. Check each step as it is done.")
+        intro.setStyleSheet("font-size: 12px; font-weight: 700; color: #245962;")
+        layout.addWidget(intro)
+
+        for index, text in enumerate(ANIMAL_STUDY_STEPS):
+            row = QHBoxLayout()
+            row.setSpacing(8)
+            number = QLabel(str(index + 1))
+            number.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            number.setFixedSize(28, 28)
+            number.setStyleSheet(
+                "background: #0e6a76; color: white; font-weight: 700;"
+                "border-radius: 14px; font-size: 13px;"
+            )
+            body = QLabel(text)
+            body.setWordWrap(True)
+            body.setStyleSheet("font-size: 13px; color: #0a0f14;")
+            button = QPushButton("Acknowledge")
+            button.setFixedSize(130, 40)
+            button.setStyleSheet(
+                "QPushButton { background: #0e6a76; color: white; font-weight: 700;"
+                "border-radius: 10px; font-size: 12px; }"
+                "QPushButton:disabled { background: #d9e0e6; color: #5c6b79; }"
+            )
+            button.clicked.connect(
+                lambda _checked=False, step=index: self._acknowledge(step)
+            )
+            self._step_buttons.append(button)
+            row.addWidget(number, 0, Qt.AlignmentFlag.AlignTop)
+            row.addWidget(body, 1)
+            row.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+            layout.addLayout(row)
+
+        layout.addStretch(1)
+
+        comment_label = QLabel("Comment")
+        comment_label.setStyleSheet("font-size: 12px; font-weight: 700; color: #0a0f14;")
+        layout.addWidget(comment_label)
+
+        comment_row = QHBoxLayout()
+        comment_row.setSpacing(8)
+        self.comment_edit = QLineEdit()
+        self.comment_edit.setPlaceholderText("Note for the status log")
+        self.comment_edit.setFixedHeight(40)
+        self.comment_edit.setStyleSheet(
+            "QLineEdit { background: white; border: 2px solid #4b5d6c;"
+            "border-radius: 10px; padding: 0 10px; font-size: 13px; }"
+        )
+        self.comment_edit.returnPressed.connect(self._add_comment)
+        add_button = QPushButton("Add comment")
+        add_button.setFixedSize(130, 40)
+        add_button.setStyleSheet(
+            "QPushButton { background: #0b4f59; color: white; font-weight: 700;"
+            "border-radius: 10px; font-size: 12px; }"
+        )
+        add_button.clicked.connect(self._add_comment)
+        comment_row.addWidget(self.comment_edit, 1)
+        comment_row.addWidget(add_button, 0)
+        layout.addLayout(comment_row)
+
+        self.status_label = QLabel("")
+        self.status_label.setStyleSheet("font-size: 12px; color: #245962;")
+        layout.addWidget(self.status_label)
+
+    def _acknowledge(self, index: int) -> None:
+        if self._acknowledged[index]:
+            return
+        self._acknowledged[index] = True
+        button = self._step_buttons[index]
+        button.setText("Done")
+        button.setEnabled(False)
+        message = f"Step {index + 1} acknowledged: {ANIMAL_STUDY_STEPS[index]}"
+        self._record("animal_step", message)
+        self.status_label.setText("Step saved to the status log")
+
+    def _add_comment(self) -> None:
+        text = self.comment_edit.text().strip()
+        if not text:
+            self.status_label.setText("Type a comment first")
+            return
+        self.comment_edit.clear()
+        self._record("animal_comment", text)
+        self.status_label.setText("Comment saved to the status log")
+
+    def _record(self, event: str, message: str) -> None:
+        self.notes.append((event, message))
+        if self.on_note is not None:
+            self.on_note(event, message)
+
+
 class AppWindow(QMainWindow):
-    """Top-level window: hosts the main view and the advanced settings page."""
+    """Top-level window: hosts the main view, expert, service, and animal study."""
 
     def __init__(self, config: dict):
         super().__init__()
@@ -4215,6 +4338,8 @@ class AppWindow(QMainWindow):
         self.primary_temperature_label = self._pick_primary_temperature_label(
             self.temperature_sensor_names
         )
+        # Channel 4. Animal study only; the clinical device does not use it.
+        self.csf_pressure_label = self._csf_pressure_label_from_config(config)
 
         # Callbacks (set by the host application).
         self.on_start_pumping_callback: Optional[Callable] = None
@@ -4229,6 +4354,7 @@ class AppWindow(QMainWindow):
         self.on_compressor_thresholds_change_callback: Optional[Callable[[float, float], None]] = None
         self.on_usb_eject_callback: Optional[Callable[[], None]] = None
         self.on_battery_minutes_change_callback: Optional[Callable[[int], None]] = None
+        self.on_animal_note_callback: Optional[Callable[[str, str], None]] = None
 
         self._setup_window()
         self._create_widgets()
@@ -4266,6 +4392,23 @@ class AppWindow(QMainWindow):
         from sensor_injection import pressure_labels_from_config
 
         return pressure_labels_from_config(config)
+
+    @staticmethod
+    def _csf_pressure_label_from_config(config: dict) -> str:
+        """Label for the animal-study CSF pressure sensor (channel 4)."""
+        from sensor_injection import pressure_channel_labels_from_config
+
+        labels = pressure_channel_labels_from_config(config)
+        return labels.get(ANIMAL_STUDY_CSF_CHANNEL, "CSF")
+
+    def _csf_pressure_bar(self, pressures: Optional[dict]) -> float:
+        if not pressures:
+            return float("nan")
+        raw = pressures.get(self.csf_pressure_label, float("nan"))
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return float("nan")
 
     
     def _setup_window(self):
@@ -4473,6 +4616,35 @@ class AppWindow(QMainWindow):
         )
         self.power_graph_tab = PowerGraphTab(self.config)
 
+        # Animal study only. Nasal reads Reserve 1. Perfusion has no sensor yet.
+        self._animal_temp_sources = animal_study_temperature_sources(
+            self.temperature_sensor_names,
+            catheter_in_label=self.catheter_in_temperature_label,
+        )
+        animal_temp_names = [display for display, _source in self._animal_temp_sources]
+        self.animal_temperature_tab = TemperatureGraphTab(animal_temp_names)
+        animal_pressure_names = [self.csf_pressure_label, PERFUSION_SERIES]
+        animal_pressure_graph = MultiTemperatureGraphWidget(
+            animal_pressure_names,
+            y_unit="bar",
+            y_tick_format="{:.2f}",
+            default_y_range=(0.0, 2.0),
+        )
+        self.animal_pressure_tab = TemperatureGraphTab(
+            animal_pressure_names,
+            graph_widget=animal_pressure_graph,
+            series_units={name: "bar" for name in animal_pressure_names},
+            series_formats={name: "{:.2f}" for name in animal_pressure_names},
+            default_unit="bar",
+            default_format="{:.2f}",
+            right_column_width=180,
+        )
+        perfusion_box = self.animal_pressure_tab.checkboxes.get(PERFUSION_SERIES)
+        if perfusion_box is not None:
+            perfusion_box.setToolTip("Perfusion pressure. The sensor is not chosen yet.")
+        self.animal_experiment_tab = AnimalExperimentTab()
+        self.animal_experiment_tab.on_note = self._on_animal_note
+
         self.to_main_menu_button = QPushButton()
         self.to_main_menu_button.setFixedSize(34, 34)
         self.to_main_menu_button.setIcon(_header_house_icon(20))
@@ -4529,10 +4701,23 @@ class AppWindow(QMainWindow):
             ]
         )
 
+        (
+            self.animal_page,
+            self.animal_tab_selector,
+            self.animal_content_stack,
+        ) = self._create_tabbed_page(
+            [
+                ("Temperature", self.animal_temperature_tab),
+                ("Pressure", self.animal_pressure_tab),
+                ("Experiment", self.animal_experiment_tab),
+            ]
+        )
+
         self.content_stack = QStackedWidget()
         self.content_stack.addWidget(self.main_graph_widget)
         self.content_stack.addWidget(self.expert_page)
         self.content_stack.addWidget(self.service_page)
+        self.content_stack.addWidget(self.animal_page)
 
         # Compact expert-page launcher in the window header (upper-right).
         self.expert_view_button = QPushButton()
@@ -4542,7 +4727,28 @@ class AppWindow(QMainWindow):
         self.expert_view_button.setToolTip("Open expert view")
         self.expert_view_button.clicked.connect(self._show_expert_view)
         self.expert_view_button.setStyleSheet(_HEADER_ICON_BUTTON_STYLE)
-        
+
+        self.animal_view_button = QPushButton("ANIMAL")
+        self.animal_view_button.setFixedHeight(34)
+        self.animal_view_button.setMinimumWidth(78)
+        self.animal_view_button.setToolTip("Open the animal-study page")
+        self.animal_view_button.clicked.connect(self._show_animal_view)
+        self.animal_view_button.setStyleSheet(
+            """
+            QPushButton {
+                background: #0e6a76;
+                color: white;
+                border: none;
+                border-radius: 10px;
+                font-size: 12px;
+                font-weight: 700;
+                padding: 0 10px;
+            }
+            QPushButton:hover { background: #0b565f; }
+            QPushButton:pressed { background: #094850; }
+            """
+        )
+
         # Top bar: workflow state (left) and hint/error status (right). The same
         # header is used by the main page and the service pages.
         self.state_label = QLabel("State: Init")
@@ -4561,8 +4767,9 @@ class AppWindow(QMainWindow):
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
         )
         self.error_status_label.setWordWrap(True)
+        self.error_status_label.setMaximumWidth(260)
         self.error_status_label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed
         )
         self.error_status_label.setVisible(False)
         self.error_status_label.clicked.connect(self._on_error_status_clicked)
@@ -4672,11 +4879,13 @@ class AppWindow(QMainWindow):
         header_row.setContentsMargins(0, 0, 0, 0)
         header_row.setSpacing(10)
         header_row.addWidget(self.state_label, 3)
-        header_row.addWidget(self.error_status_label, 7)
+        header_row.addWidget(self.error_status_label, 3)
+        header_row.addStretch(1)
         header_row.addWidget(self.version_label, 0)
         header_row.addWidget(self.session_timer_label, 0)
         header_row.addWidget(self.expert_view_button, 0, Qt.AlignmentFlag.AlignRight)
         header_row.addWidget(self.to_main_menu_button, 0, Qt.AlignmentFlag.AlignRight)
+        header_row.addWidget(self.animal_view_button, 0, Qt.AlignmentFlag.AlignRight)
         main_layout.addLayout(header_row)
 
         # Main content area
@@ -4822,10 +5031,10 @@ class AppWindow(QMainWindow):
             self.on_acknowledge_callback()
 
     def _show_page(self, page: QWidget) -> None:
-        """Show one of the three top-level pages and sync the header icons.
+        """Show one top-level page and sync the header icons.
 
-        The main page only offers the expert page; the service page is reached
-        from the expert tab row, and both sub-pages offer the way back.
+        The main page offers expert and animal study. Service is reached from
+        the expert tab row. Every other page offers the way back.
         """
         self.content_stack.setCurrentWidget(page)
         on_main = page is self.main_graph_widget
@@ -4834,6 +5043,7 @@ class AppWindow(QMainWindow):
             # Acknowledge stays hidden unless a fault is currently latched.
             self.acknowledge_button.setVisible(getattr(self, "_in_error_state", False))
         self.expert_view_button.setVisible(page is not self.expert_page)
+        self.animal_view_button.setVisible(page is not self.animal_page)
         self.to_main_menu_button.setVisible(not on_main)
 
     def _show_main_view(self):
@@ -4847,6 +5057,14 @@ class AppWindow(QMainWindow):
     def _show_service_view(self):
         """Show the service page: manual operation and calibration."""
         self._show_page(self.service_page)
+
+    def _show_animal_view(self):
+        """Show the animal-study page. Not part of the clinical device."""
+        self._show_page(self.animal_page)
+
+    def _on_animal_note(self, event: str, message: str) -> None:
+        if self.on_animal_note_callback:
+            self.on_animal_note_callback(event, message)
 
     def _set_main_action_buttons_visible(self, visible: bool):
         """Show or hide the bottom action row (children follow the parent)."""
@@ -5039,6 +5257,19 @@ class AppWindow(QMainWindow):
             self.main_graph_widget.add_temperature_sample(temp1, catheter_in)
         elif self.main_graph_widget.show_spine_diagram:
             self.main_graph_widget.update()
+
+        animal_temps = {
+            display: self.service2_tab.temp_values.get(source, float("nan"))
+            for display, source in self._animal_temp_sources
+        }
+        self.animal_temperature_tab.add_sample(animal_temps)
+        # Perfusion stays empty until its sensor is chosen.
+        self.animal_pressure_tab.add_sample(
+            {
+                self.csf_pressure_label: self._csf_pressure_bar(pressures),
+                PERFUSION_SERIES: float("nan"),
+            }
+        )
 
         # Feed selected logical temps into advanced multi-series graph tab.
         series_values = {"Set Temp": float(self.main_graph_widget.set_temperature)}

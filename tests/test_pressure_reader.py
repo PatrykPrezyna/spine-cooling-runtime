@@ -24,6 +24,8 @@ if str(SRC_DIR) not in sys.path:
 
 from ads1115_pressure_reader import (  # noqa: E402
     ADS1115PressureReader,
+    ANIMAL_STUDY_CSF_CHANNEL,
+    channel_endpoints,
     mv_to_bar,
     PSI_TO_BAR,
     _BAR_HI,
@@ -125,7 +127,7 @@ class ConfigCalibrationTests(unittest.TestCase):
         self.assertAlmostEqual(float(cal["bar_hi"]), BAR_HI, places=6)
 
         labels_map = pressure_cfg(config)["labels"]
-        labels = [labels_map[i] for i in range(4)]
+        labels = [labels_map[i] for i in range(5)]
         self.assertEqual(
             labels,
             [
@@ -133,13 +135,22 @@ class ConfigCalibrationTests(unittest.TestCase):
                 "Pump Out",
                 "Catheter In",
                 "Catheter Out",
+                "CSF",
             ],
         )
-        self.assertEqual(list(pressure_cfg(config)["channels"]), [0, 1, 2, 3])
+        self.assertEqual(list(pressure_cfg(config)["channels"]), [0, 1, 2, 3, 4])
         self.assertEqual(pressure_cfg(config)["i2c_addresses"], [0x4A, 0x4B])
+        csf_cfg = pressure_cfg(config)["channel_configs"][ANIMAL_STUDY_CSF_CHANNEL]
+        self.assertTrue(csf_cfg["animal_study_only"])
+        self.assertEqual(int(csf_cfg["i2c_bus"]), 6)
+        self.assertEqual(int(csf_cfg["i2c_address"]), 0x48)
+        endpoints = channel_endpoints(pressure_cfg(config))
+        self.assertEqual(endpoints[0], (1, 0x4A, 0))
+        self.assertEqual(endpoints[2], (1, 0x4B, 0))
+        self.assertEqual(endpoints[ANIMAL_STUDY_CSF_CHANNEL], (6, 0x48, 0))
         self.assertEqual(
             pressure_labels_from_config(config),
-            ["Pump In", "Pump Out", "Catheter In", "Catheter Out"],
+            ["Pump In", "Pump Out", "Catheter In", "Catheter Out", "CSF"],
         )
 
 
@@ -217,6 +228,36 @@ class ReaderMeasuringChainTests(unittest.TestCase):
         self.assertIn("From Labels", pressures)
         self.assertIn("From Channel Config", pressures)
         self.assertNotIn("Also Labels", pressures)
+
+    def test_csf_channel_is_animal_study_only(self) -> None:
+        """Channel 4 is the animal-study CSF sensor, on its own chip."""
+        config = {
+            "pressure_sensors": {
+                "enabled": True,
+                "i2c_addresses": [0x4A, 0x4B],
+                "channels": [0, 1, 2, 3, 4],
+                "labels": {
+                    0: "Pump In",
+                    1: "Pump Out",
+                    2: "Catheter In",
+                    3: "Catheter Out",
+                    4: "CSF",
+                },
+            }
+        }
+        reader = ADS1115PressureReader(config)
+        self.assertEqual(
+            reader.channel_endpoints[ANIMAL_STUDY_CSF_CHANNEL],
+            (6, 0x48, 0),
+        )
+        self.assertEqual(reader.animal_study_only_channels, {ANIMAL_STUDY_CSF_CHANNEL})
+        self.assertNotIn(0, reader.animal_study_only_channels)
+
+        reader._analog_inputs = {4: _fake_analog(0.0)}
+        reader.is_initialized = True
+        pressures = reader.read_pressures()
+        self.assertEqual(set(pressures), {"CSF"})
+        self.assertAlmostEqual(pressures["CSF"], mv_to_bar(0.0), places=5)
 
     def test_display_roundtrip_two_decimals(self) -> None:
         """Values the UI will show must match conversion to 2 decimal places."""
@@ -352,6 +393,23 @@ class UiPressureFormatTests(unittest.TestCase):
         latest = tab.graph_widget._history[-1][1]
         # Peak at 1.4 has aged out of the 1 s window ending at 2.5.
         self.assertAlmostEqual(latest["Pump Out"], 12.0, places=4)
+
+    def test_pressure_tab_shows_csf_with_the_other_sensors(self) -> None:
+        from gui import PressureServiceTab
+
+        tab = PressureServiceTab(
+            pressure_sensor_names=[
+                "Pump In",
+                "Pump Out",
+                "Catheter In",
+                "Catheter Out",
+                "CSF",
+            ]
+        )
+        tab.update_pressures({"CSF": 0.02, "Pump In": 1.72})
+        tab.push_latest_sample()
+        self.assertEqual(tab.checkboxes["CSF"].text(), "CSF  0.02 bar")
+        self.assertEqual(tab.checkboxes["Pump In"].text(), "Pump In  1.72 bar")
 
 
 if __name__ == "__main__":

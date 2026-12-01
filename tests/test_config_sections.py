@@ -113,6 +113,7 @@ class ConfigLayoutTests(unittest.TestCase):
         self.assertAlmostEqual(pressures["Pump In"], 1.72)
         self.assertAlmostEqual(pressures["Catheter In"], 1.38)
         self.assertAlmostEqual(pressures["Catheter Out"], 1.03)
+        self.assertAlmostEqual(pressures["CSF"], 0.02)
         self.assertEqual(bundle.flow_reader.read_flow_ml_per_min(), 30.0)
         self.assertIn("Leak Sensor", bundle.sensor_reader.read_all())
         self.assertEqual(bundle.stepper_driver.max_speed_rpm, 390.0)

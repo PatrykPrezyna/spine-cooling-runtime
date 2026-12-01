@@ -190,6 +190,18 @@ class SessionRecorder:
         self._logged_warning_codes = logged
         self._once_logged_warnings = once_logged
 
+    def log_animal_note(self, event: str, message: str) -> None:
+        """Append an animal-study comment or acknowledged step.
+
+        These rows are not clinical events. ``event`` is ``animal_comment``
+        or ``animal_step``.
+        """
+        self.status_event_logger.log(
+            event=event,
+            severity="info",
+            message=message,
+        )
+
     def log_setpoint_if_changed(self, name: str, value: str) -> None:
         """Append a setpoint row when the commanded value differs from the last one."""
         if self._logged_setpoints.get(name) == value:

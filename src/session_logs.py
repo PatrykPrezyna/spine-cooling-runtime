@@ -368,7 +368,7 @@ def _load_pressure_csv(
 def _pressure_from_sensors(
     extras: list[tuple[float, dict[str, float]]],
 ) -> tuple[list[str], list[tuple[float, dict[str, float]]]]:
-    preferred = ("Pump In", "Pump Out", "Catheter In", "Catheter Out")
+    preferred = ("Pump In", "Pump Out", "Catheter In", "Catheter Out", "CSF")
     present = [name for name in preferred if any(name in row for _ts, row in extras)]
     if not present:
         return [], []

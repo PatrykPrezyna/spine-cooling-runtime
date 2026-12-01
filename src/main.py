@@ -1098,6 +1098,12 @@ class CoolingRuntime(QObject):
         if self.state_machine:
             self.state_machine.stop_pumping()
 
+    def on_animal_note(self, event: str, message: str) -> None:
+        """Write an animal-study comment or step acknowledgement to the status log."""
+        if self.recorder is None:
+            return
+        self.recorder.log_animal_note(str(event), str(message))
+
     def on_acknowledge_error(self):
         if not self.state_machine:
             return
@@ -1351,6 +1357,7 @@ class CoolingRuntime(QObject):
         ui.main_graph_widget.on_temperature_change_callback = self.on_set_temperature_changed
         ui.on_usb_eject_callback = self.on_usb_eject
         ui.on_battery_minutes_change_callback = self.on_battery_runtime_minutes_changed
+        ui.on_animal_note_callback = self.on_animal_note
         ui.service_tab.pump_start_allowed_callback = self.pump_start_allowed
         self._log_current_setpoints()
 

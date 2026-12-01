@@ -70,6 +70,7 @@ data/calibration/      thermistor resistance tables loaded at runtime
 | File | Who it is for |
 |------|----------------|
 | `documentation/operator-guide/Spine_Cooling_Operator_Guide.html` (PDF and screenshots in the same folder) | People running the device |
+| `documentation/operator-guide/Main_and_Animal_Operator_Guide.html` | Main screen and the animal-study page only. Web page, no PDF. |
 | `documentation/state-machine.svg` | Operating states, generated from the code |
 | `documentation/fault-list.html` | Errors and warnings, generated from the code |
 | `documentation/verification/Verification_Protocol.html` | Verification steps |

@@ -1,16 +1,21 @@
 """ADS1115 differential pressure reader (bar).
 
-Each sensor uses one differential pair (two analog inputs), so one chip
-serves two sensors:
+Each clinical sensor uses one differential pair (two analog inputs), so one
+chip serves two sensors, all on I2C bus 1:
 
     channel 0 → address[0] (i2c-1 0x4A, pump), P0-P1
     channel 1 → address[0] (i2c-1 0x4A, pump), P2-P3
     channel 2 → address[1] (i2c-1 0x4B, catheter), P0-P1
     channel 3 → address[1] (i2c-1 0x4B, catheter), P2-P3
 
+Channel 4 is the CSF pressure sensor. It is for the animal study only and
+is not part of the clinical device. It uses the spare ADS1115 on I2C bus 6
+at 0x48, differential P0-P1 (bus 6 address 0x48 is otherwise unused; 0x49 is
+flow, 0x4A/0x4B are thermistors).
+
 These chips are not the thermistor converters. Temperatures use i2c-1
-0x48/0x49 and i2c-6 0x4A/0x4B. A missing catheter chip does not drop the
-pump chip; each address is opened on its own.
+0x48/0x49 and i2c-6 0x4A/0x4B. A missing chip does not drop the others;
+each address is opened on its own.
 
 Conversion matches the simple example: linear mV → bar.
 The calibration anchors are the original sensor points (-11.5 psi / 75.0 psi).
@@ -19,8 +24,9 @@ The calibration anchors are the original sensor points (-11.5 psi / 75.0 psi).
 from __future__ import annotations
 
 import threading
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
+from ads1115_thermistor_reader import _open_i2c_bus
 from config_sections import pressure_cfg
 
 # 1 psi = 6894.757293168 Pa; 1 bar = 1e5 Pa.
@@ -41,6 +47,12 @@ _DIFF_PAIRS = (
 # Fast enough for ~100 Hz × 4 single-shot channels (~400 conv/s).
 _DEFAULT_DATA_RATE = 860
 
+# CSF pressure. Animal study only — not part of the clinical device.
+ANIMAL_STUDY_CSF_CHANNEL = 4
+_ANIMAL_STUDY_CSF_BUS = 6
+_ANIMAL_STUDY_CSF_ADDRESS = 0x48
+_ANIMAL_STUDY_CSF_PAIR = 0
+
 
 def mv_to_bar(
     mv: float,
@@ -53,15 +65,88 @@ def mv_to_bar(
     return bar_lo + (mv - mv_lo) * (bar_hi - bar_lo) / (mv_hi - mv_lo)
 
 
+def channel_endpoints(ps_cfg: dict) -> dict[int, tuple[int, int, int]]:
+    """Map each configured channel to ``(i2c_bus, address, diff_pair)``.
+
+    Channels 0–3 stay on ``i2c_bus`` (default 1), two differential pairs per
+    chip in ``i2c_addresses``. Channel 4 is the animal-study CSF sensor and
+    is fixed to I2C bus 6 address 0x48 pair P0-P1 unless ``channel_configs``
+    overrides the bus, address, or pair.
+    """
+    raw_channels = ps_cfg.get("channels", [0, 1, 2, 3])
+    addresses = _address_list(ps_cfg)
+    default_bus = int(ps_cfg.get("i2c_bus", 1))
+    overrides = ps_cfg.get("channel_configs", {}) or {}
+    endpoints: dict[int, tuple[int, int, int]] = {}
+
+    for item in raw_channels:
+        try:
+            channel = int(item)
+        except (TypeError, ValueError):
+            continue
+        cfg = overrides.get(channel)
+        if cfg is None:
+            cfg = overrides.get(str(channel))
+        if not isinstance(cfg, dict):
+            cfg = {}
+
+        # Animal study only. Not a clinical pressure channel.
+        if channel == ANIMAL_STUDY_CSF_CHANNEL:
+            endpoints[channel] = (
+                int(cfg.get("i2c_bus", _ANIMAL_STUDY_CSF_BUS)),
+                int(cfg.get("i2c_address", _ANIMAL_STUDY_CSF_ADDRESS)),
+                int(cfg.get("diff_pair", _ANIMAL_STUDY_CSF_PAIR)),
+            )
+            continue
+
+        if channel < 0 or channel >= 4 or not addresses:
+            continue
+        chip_index = channel // 2
+        if chip_index >= len(addresses):
+            address = addresses[-1]
+        else:
+            address = addresses[chip_index]
+        bus = int(cfg.get("i2c_bus", default_bus))
+        if cfg.get("i2c_address") is not None:
+            address = int(cfg["i2c_address"])
+        pair = int(cfg.get("diff_pair", channel % 2))
+        endpoints[channel] = (bus, address, pair)
+    return endpoints
+
+
+def _address_list(ps_cfg: dict) -> list[int]:
+    raw = ps_cfg.get("i2c_addresses")
+    if raw is None:
+        single = ps_cfg.get("i2c_address")
+        raw = [single] if single is not None else [0x4A, 0x4B]
+    addresses: list[int] = []
+    for item in raw:
+        try:
+            addresses.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return addresses or [0x4A, 0x4B]
+
+
 class ADS1115PressureReader:
-    """Read up to four differential pressure channels as bar."""
+    """Read differential pressure channels as bar.
+
+    Channel 4 is CSF pressure and is for the animal study only.
+    """
 
     def __init__(self, config: dict):
         ps_cfg = pressure_cfg(config)
         self.enabled = bool(ps_cfg.get("enabled", False))
-        self.i2c_addresses = self._parse_addresses(ps_cfg)
+        self.i2c_addresses = _address_list(ps_cfg)
         self.channels = [int(ch) for ch in ps_cfg.get("channels", [0, 1, 2, 3])]
         self.channel_labels = self._parse_labels(ps_cfg)
+        self.channel_endpoints = channel_endpoints(ps_cfg)
+        # Channel 4 (CSF) is animal-study only. The clinical channels are not.
+        self.animal_study_only_channels = {
+            channel
+            for channel in self.channel_endpoints
+            if channel == ANIMAL_STUDY_CSF_CHANNEL
+        }
         self.gain = int(ps_cfg.get("gain", 16))
         self.data_rate = int(ps_cfg.get("data_rate", _DEFAULT_DATA_RATE))
         self.last_error: Optional[str] = None
@@ -73,7 +158,7 @@ class ADS1115PressureReader:
         self._mv_hi = float(cal.get("mv_hi", _MV_HI))
         self._bar_hi = self._calibration_bar(cal, "bar_hi", "psi_hi", _BAR_HI)
 
-        self._i2c = None
+        self._i2c_by_bus: Dict[int, object] = {}
         self._analog_inputs: Dict[int, object] = {}
         # Protects concurrent UI-tick + high-rate capture-thread reads.
         self._read_lock = threading.Lock()
@@ -83,8 +168,6 @@ class ADS1115PressureReader:
             return
 
         try:
-            import board  # type: ignore
-            import busio  # type: ignore
             import adafruit_ads1x15.ads1115 as ADS  # type: ignore
             from adafruit_ads1x15.analog_in import AnalogIn  # type: ignore
 
@@ -100,31 +183,34 @@ class ADS1115PressureReader:
                 getattr(ADS, "P3", 3),
             )
 
-            self._i2c = busio.I2C(board.SCL, board.SDA)
-            ads_by_address: Dict[int, object] = {}
+            ads_by_chip: Dict[tuple, object] = {}
+            failed_chips: set[tuple] = set()
             errors: list[str] = []
 
-            for address in self.i2c_addresses:
-                try:
-                    ads = ADS.ADS1115(self._i2c, address=address)
-                    ads.gain = self.gain
-                    ads.mode = Mode.SINGLE
-                    try:
-                        ads.data_rate = self.data_rate
-                    except Exception:
-                        pass
-                    ads_by_address[address] = ads
-                except Exception as exc:
-                    errors.append(f"0x{address:X}: {exc}")
-
-            for channel in self.channels:
-                if channel < 0 or channel >= 4:
+            for channel, (bus_id, address, pair) in self.channel_endpoints.items():
+                chip_key = (int(bus_id), int(address))
+                if chip_key in failed_chips:
                     continue
-                address = self._address_for_channel(channel)
-                ads = ads_by_address.get(address)
+                ads = ads_by_chip.get(chip_key)
                 if ads is None:
+                    try:
+                        ads = ADS.ADS1115(self._i2c_for(bus_id), address=address)
+                        ads.gain = self.gain
+                        ads.mode = Mode.SINGLE
+                        try:
+                            ads.data_rate = self.data_rate
+                        except Exception:
+                            pass
+                        ads_by_chip[chip_key] = ads
+                    except Exception as exc:
+                        failed_chips.add(chip_key)
+                        errors.append(
+                            f"0x{address:X} on i2c-{int(bus_id)}: {exc}"
+                        )
+                        continue
+                if pair not in (0, 1):
                     continue
-                pos_idx, neg_idx = _DIFF_PAIRS[channel % 2]
+                pos_idx, neg_idx = _DIFF_PAIRS[pair]
                 self._analog_inputs[channel] = AnalogIn(
                     ads, pins[pos_idx], pins[neg_idx]
                 )
@@ -150,19 +236,11 @@ class ADS1115PressureReader:
             return float(cal[psi_key]) * PSI_TO_BAR
         return default
 
-    @staticmethod
-    def _parse_addresses(ps_cfg: dict) -> List[int]:
-        raw = ps_cfg.get("i2c_addresses")
-        if raw is None:
-            single = ps_cfg.get("i2c_address")
-            raw = [single] if single is not None else [0x4A, 0x4B]
-        addresses: List[int] = []
-        for item in raw:
-            try:
-                addresses.append(int(item))
-            except (TypeError, ValueError):
-                continue
-        return addresses or [0x4A, 0x4B]
+    def _i2c_for(self, bus_id: int):
+        bus_id = int(bus_id)
+        if bus_id not in self._i2c_by_bus:
+            self._i2c_by_bus[bus_id] = _open_i2c_bus(bus_id)
+        return self._i2c_by_bus[bus_id]
 
     @staticmethod
     def _parse_labels(ps_cfg: dict) -> Dict[int, str]:
@@ -182,12 +260,6 @@ class ADS1115PressureReader:
             except (TypeError, ValueError):
                 continue
         return labels
-
-    def _address_for_channel(self, channel: int) -> int:
-        chip_index = channel // 2
-        if chip_index >= len(self.i2c_addresses):
-            return self.i2c_addresses[-1]
-        return self.i2c_addresses[chip_index]
 
     def _channel_label(self, channel: int) -> str:
         return self.channel_labels.get(channel, f"Pressure {channel + 1}")
@@ -212,5 +284,5 @@ class ADS1115PressureReader:
     def cleanup(self) -> None:
         with self._read_lock:
             self._analog_inputs = {}
-            self._i2c = None
+            self._i2c_by_bus = {}
             self.is_initialized = False
