@@ -71,7 +71,7 @@ sudo apt update
 sudo apt full-upgrade -y
 sudo apt install -y \
   git python3-venv python3-dev python3-pip \
-  i2c-tools python3-lgpio liblgpio-dev \
+  i2c-tools python3-lgpio python3-rpi-lgpio liblgpio-dev \
   libxcb-cursor0 libxcb-xinerama0 libxcb-shape0 \
   libqt6gui6 libqt6core6 qt6-qpa-plugins
 ```
@@ -128,15 +128,15 @@ ssh <user>@10.42.0.1
 cd
 git clone https://github.com/PatrykPrezyna/spine-cooling-runtime.git
 cd spine-cooling-runtime
-python3 -m venv venv
+python3 -m venv --system-site-packages venv
 source venv/bin/activate
-sudo apt remove -y python3-rpi.gpio
-pip uninstall -y RPi.GPIO
+sudo apt install -y python3-lgpio python3-rpi-lgpio
+pip uninstall -y RPi.GPIO pigpio lgpio rpi-lgpio
 pip install -r requirements.txt
-python -c "import RPi.GPIO as G; print(G.__file__)"
+python -c "import lgpio, RPi.GPIO as G; print(lgpio.__file__); print(G.__file__)"
 ```
 
-The printed path ends in `GPIO.py`. That is `rpi-lgpio`, which the app imports as `RPi.GPIO`. A path that contains `_GPIO` or `GPIO/__init__.py` is the old library, and `python src/main.py` then stops with `Cannot determine SOC peripheral base address`. Pump steps are timed inside the app.
+`pip install lgpio` fails while building a wheel. `python3-lgpio` and `python3-rpi-lgpio` are the compiled packages, and `--system-site-packages` lets the virtualenv see them. The `RPi.GPIO` path ends in `GPIO.py`. A path that contains `_GPIO` or `GPIO/__init__.py` is the old library, and `python src/main.py` then stops with `Cannot determine SOC peripheral base address`. Pump steps are timed inside the app.
 
 ### 8. Run it once from the terminal
 

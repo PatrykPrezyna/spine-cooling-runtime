@@ -15,9 +15,9 @@ PyYAML>=6.0
 # HARDWARE (Raspberry Pi only — skipped on Windows/macOS)
 # ============================================================================
 
-# Imported as RPi.GPIO. This is the Pi 5 GPIO package. Do not also install RPi.GPIO.
-rpi-lgpio>=0.6; sys_platform == "linux" and platform_machine in "aarch64|armv7l|armv6l|armv8l"
-lgpio>=0.2.2.0; sys_platform == "linux" and platform_machine in "aarch64|armv7l|armv6l|armv8l"
+# lgpio and rpi-lgpio are installed with apt on the Pi (python3-lgpio,
+# python3-rpi-lgpio). The pip lgpio package has no wheel there and its
+# source build fails. The venv must set include-system-site-packages = true.
 smbus2>=0.4.0; sys_platform == "linux"
 adafruit-blinka>=8.30.0; sys_platform == "linux"
 adafruit-circuitpython-ads1x15>=2.4.0; sys_platform == "linux"

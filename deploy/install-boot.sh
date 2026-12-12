@@ -59,10 +59,10 @@ if systemctl cat pigpiod.service >/dev/null 2>&1 || [[ -e /etc/systemd/system/pi
 fi
 
 if ! "$ROOT/venv/bin/python" -c "import lgpio, RPi.GPIO"; then
-  echo "The virtualenv cannot import lgpio and rpi-lgpio."
-  echo "From the repo, with the virtualenv active:"
-  echo "  pip uninstall -y RPi.GPIO pigpio"
-  echo "  pip install -r requirements.txt"
+  echo "The virtualenv cannot import lgpio and RPi.GPIO."
+  echo "On the Pi:"
+  echo "  sudo apt install -y python3-lgpio python3-rpi-lgpio"
+  echo "  python3 -m venv --system-site-packages venv"
   exit 1
 fi
 
