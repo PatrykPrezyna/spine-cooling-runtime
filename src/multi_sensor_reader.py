@@ -15,6 +15,7 @@ from typing import Dict, List, Optional
 import RPi.GPIO as GPIO
 
 from config_sections import digital_sample_rate_hz, digital_sensor_entries
+from rpi_gpio_import import LEGACY_RPI_GPIO_HELP, reject_legacy_rpi_gpio
 
 
 class MultiSensorReader:
@@ -32,6 +33,7 @@ class MultiSensorReader:
     def _initialize_gpio(self):
         """Configure GPIO pins for all sensors as inputs with pull-up/down."""
         try:
+            reject_legacy_rpi_gpio(GPIO)
             GPIO.setmode(GPIO.BCM)
             GPIO.setwarnings(False)
 
@@ -44,7 +46,10 @@ class MultiSensorReader:
             self.is_initialized = True
             print(f"All {len(self.sensors)} sensors initialized successfully")
         except Exception as e:
-            print(f"Error initializing GPIO: {e}")
+            message = str(e)
+            if "SOC peripheral base address" in message:
+                message = f"{message}\n{LEGACY_RPI_GPIO_HELP}"
+            print(f"Error initializing GPIO: {message}")
             self.is_initialized = False
             raise
 

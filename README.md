@@ -130,10 +130,13 @@ git clone https://github.com/PatrykPrezyna/spine-cooling-runtime.git
 cd spine-cooling-runtime
 python3 -m venv venv
 source venv/bin/activate
+sudo apt remove -y python3-rpi.gpio
+pip uninstall -y RPi.GPIO
 pip install -r requirements.txt
+python -c "import RPi.GPIO as G; print(G.__file__)"
 ```
 
-`requirements.txt` installs `rpi-lgpio`, which the app imports as `RPi.GPIO`. Pump steps are timed inside the app.
+The printed path ends in `GPIO.py`. That is `rpi-lgpio`, which the app imports as `RPi.GPIO`. A path that contains `_GPIO` or `GPIO/__init__.py` is the old library, and `python src/main.py` then stops with `Cannot determine SOC peripheral base address`. Pump steps are timed inside the app.
 
 ### 8. Run it once from the terminal
 

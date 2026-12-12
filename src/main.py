@@ -35,6 +35,7 @@ try:
 except Exception:  # pragma: no cover - non-RPi environments
     GPIO = None  # type: ignore
 
+from rpi_gpio_import import reject_legacy_rpi_gpio
 from battery_runtime import BatteryRuntimeTracker, running_on_battery_text
 from compressor_control import average_temperature_c, heat_ex_labels_from_config
 from config_sections import (
@@ -374,6 +375,7 @@ class CoolingRuntime(QObject):
             print("Compressor relay unavailable: rpi-lgpio is not installed")
             return
         try:
+            reject_legacy_rpi_gpio(GPIO)
             GPIO.setwarnings(False)
             GPIO.setmode(GPIO.BCM)
             GPIO.setup(self.compressor_relay_pin, GPIO.OUT, initial=GPIO.LOW)
