@@ -52,10 +52,10 @@ ip -4 addr show wlan0
 On the laptop, join the Wi-Fi named `spine`, then:
 
 ```bash
-ssh <user>@10.42.0.1
+ssh spine@10.42.0.1
 ```
 
-`<user>` is the account from the Imager. Every later `ssh` line uses this address. FileZilla uses it too, port 22.
+The login is `spine`. Every later `ssh` line uses this address. FileZilla uses it too, port 22.
 
 ### 4. Update the OS and install packages
 
@@ -94,7 +94,7 @@ sudo reboot
 The reboot closed SSH. Join Wi-Fi `spine` again, then:
 
 ```bash
-ssh <user>@10.42.0.1
+ssh spine@10.42.0.1
 ls /dev/i2c-1 /dev/i2c-3
 sudo i2cdetect -y 1
 sudo i2cdetect -y 3
@@ -124,7 +124,7 @@ Bus 1 is animal thermistors (`48`), reserve thermistors (`49`), and the two pres
 ### 7. Install the application
 
 ```bash
-ssh <user>@10.42.0.1
+ssh spine@10.42.0.1
 cd
 git clone https://github.com/PatrykPrezyna/spine-cooling-runtime.git
 cd spine-cooling-runtime
@@ -133,10 +133,11 @@ source venv/bin/activate
 sudo apt install -y python3-lgpio python3-rpi-lgpio
 pip uninstall -y RPi.GPIO pigpio lgpio rpi-lgpio
 pip install -r requirements.txt
-python -c "import lgpio, RPi.GPIO as G; print(lgpio.__file__); print(G.__file__)"
+python -c "import lgpio, RPi.GPIO as G; G.setmode(G.BCM); print(lgpio.__file__); print(G.__file__)"
+grep -E '^(RPi.GPIO|pigpio|lgpio|rpi-lgpio)' requirements.txt || echo "requirements.txt has no pip GPIO packages"
 ```
 
-`pip install lgpio` fails while building a wheel. `python3-lgpio` and `python3-rpi-lgpio` are the compiled packages, and `--system-site-packages` lets the virtualenv see them. The `RPi.GPIO` path ends in `GPIO.py`. A path that contains `_GPIO` or `GPIO/__init__.py` is the old library, and `python src/main.py` then stops with `Cannot determine SOC peripheral base address`. Pump steps are timed inside the app.
+The check prints two paths and does not raise. The `RPi.GPIO` path is `/usr/lib/python3/dist-packages/RPi/GPIO/__init__.py`. That file is `python3-rpi-lgpio` and it imports `lgpio`. `requirements.txt` in this repo does not list `RPi.GPIO`, `pigpio`, `lgpio`, or `rpi-lgpio`. An older copy of that file does, and installing it puts back the Pi 4 GPIO library. The app then stops with `Cannot determine SOC peripheral base address`, and `pip install lgpio` fails while building a wheel. GPIO stays on the apt packages from step 4. `--system-site-packages` lets the virtualenv see them. Pump steps are timed inside the app.
 
 ### 8. Run it once from the terminal
 
@@ -296,7 +297,7 @@ A new image is steps 1 to 9 at the top of this file. This section is a PC, or a 
    source venv/bin/activate  # Windows: venv\Scripts\activate
    ```
 
-3. Install dependencies. Pi-only packages (`rpi-lgpio`, `lgpio`, Blinka, …) are skipped automatically off the Pi.
+3. Install dependencies. On a PC this is PyQt6 and PyYAML. On the Pi, GPIO comes from `python3-lgpio` and `python3-rpi-lgpio` in step 4, not from this file. Blinka and the other Pi packages install here.
 
    ```bash
    pip install -r requirements.txt
