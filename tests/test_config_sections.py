@@ -66,7 +66,7 @@ class ConfigLayoutTests(unittest.TestCase):
         self.assertEqual(digital_sample_rate_hz(self.config), 1.0)
         self.assertEqual(digital_sensor_entries(self.config)[0]["name"], "Level Low")
         self.assertEqual(thermistor_cfg(self.config)["labels"][0], "Tip")
-        self.assertEqual(flow_cfg(self.config)["i2c_bus"], 6)
+        self.assertEqual(flow_cfg(self.config)["i2c_bus"], 3)
         self.assertEqual(pressure_cfg(self.config)["labels"][0], "Pump In")
         self.assertEqual(
             temperature_labels_from_config(self.config)[0],

@@ -1,6 +1,15 @@
+"""Move the TB6600 pump motor for 10 seconds. Raspberry Pi 5, lgpio pulses."""
+
 import argparse
+import sys
 import time
-import pigpio
+from pathlib import Path
+
+import lgpio
+
+_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(_ROOT / "src"))
+from stepper_driver import open_header_gpiochip, step_half_period_us  # noqa: E402
 
 # TB6600 pin mapping (BCM)
 PUL = 5
@@ -18,37 +27,35 @@ def _frequency_from_rpm(rpm: float, pulses_per_rev: int) -> float:
     return (rpm / 60.0) * pulses_per_rev
 
 
-def _send_pulses_wave(pi: pigpio.pi, step_pin: int, frequency_hz: float, pulse_count: int):
-    """
-    Send an exact number of step pulses using pigpio DMA-timed waves.
-    """
+def _wait_until_idle(chip: int, step_pin: int, timeout_s: float) -> None:
+    kind = getattr(lgpio, "TX_PWM", 0)
+    deadline = time.perf_counter() + timeout_s
+    while time.perf_counter() < deadline:
+        busy = lgpio.tx_busy(chip, step_pin, kind)
+        if busy == 0:
+            return
+        time.sleep(0.001)
+
+
+def _send_pulses(chip: int, step_pin: int, frequency_hz: float, pulse_count: int) -> None:
+    """Send an exact number of step pulses using lgpio microsecond timing."""
     if pulse_count <= 0:
         return
 
-    # Keep pulse widths valid and close to 50% duty cycle.
-    period_us = max(4, int(round(1_000_000.0 / frequency_hz)))
-    high_us = max(2, period_us // 2)
-    low_us = max(2, period_us - high_us)
-
-    base_pair = [
-        pigpio.pulse(1 << step_pin, 0, high_us),
-        pigpio.pulse(0, 1 << step_pin, low_us),
-    ]
-
-    # Chunk for memory safety.
+    half = step_half_period_us(frequency_hz)
+    # lgpio applies one pulse setting at a time when the cycle count is finite.
+    # Keep each call modest so a stop or a ramp block can follow promptly.
     remaining = pulse_count
-    max_chunk_pulses = 1200
+    max_chunk_pulses = 20000
     while remaining > 0:
         chunk = min(max_chunk_pulses, remaining)
-        pi.wave_clear()
-        pi.wave_add_generic(base_pair * chunk)
-        wave_id = pi.wave_create()
-        if wave_id < 0:
-            raise RuntimeError(f"pigpio wave_create failed with code {wave_id}")
-        pi.wave_send_once(wave_id)
-        while pi.wave_tx_busy():
-            time.sleep(0.001)
-        pi.wave_delete(wave_id)
+        rc = lgpio.tx_pulse(chip, step_pin, half, half, 0, chunk)
+        if isinstance(rc, int) and rc < 0:
+            raise RuntimeError(
+                f"lgpio tx_pulse failed ({lgpio.error_text(rc)})"
+            )
+        period_s = (2 * half) / 1_000_000.0
+        _wait_until_idle(chip, step_pin, chunk * period_s + 1.0)
         remaining -= chunk
 
 
@@ -63,18 +70,18 @@ def move_fixed_time(speed_rpm: float, ramp_seconds: float, start_rpm: float, mic
     ramp_pulses = int(max(0, min(total_pulses, round(ramp_seconds * target_frequency_hz))))
     cruise_pulses = total_pulses - ramp_pulses
 
-    pi = pigpio.pi()
-    if not pi.connected:
-        raise RuntimeError("Cannot connect to pigpio daemon. Start it with: sudo pigpiod")
-
-    pi.set_mode(PUL, pigpio.OUTPUT)
-    pi.set_mode(DIR, pigpio.OUTPUT)
-    pi.set_mode(ENA, pigpio.OUTPUT)
+    chip = open_header_gpiochip()
+    for pin, level in ((PUL, 0), (DIR, 0), (ENA, 0)):
+        rc = lgpio.gpio_claim_output(chip, pin, level=level)
+        if isinstance(rc, int) and rc < 0:
+            raise RuntimeError(
+                f"Could not claim GPIO {pin} ({lgpio.error_text(rc)})"
+            )
 
     try:
-        # Enable driver (kept same polarity as your current script).
-        pi.write(ENA, 0)
-        pi.write(DIR, 0)  # One fixed direction
+        # Enable driver (active-low, same polarity as config.yaml).
+        lgpio.gpio_write(chip, ENA, 0)
+        lgpio.gpio_write(chip, DIR, 0)  # One fixed direction
 
         print(f"Speed: {speed_rpm:.1f} RPM")
         print(f"Ramp: {ramp_seconds:.2f} seconds")
@@ -97,17 +104,30 @@ def move_fixed_time(speed_rpm: float, ramp_seconds: float, start_rpm: float, mic
                 alpha = (block + 1) / float(ramp_blocks)
                 block_rpm = start_rpm + (speed_rpm - start_rpm) * alpha
                 block_freq = _frequency_from_rpm(block_rpm, pulses_per_rev)
-                _send_pulses_wave(pi, PUL, block_freq, block_pulses)
+                _send_pulses(chip, PUL, block_freq, block_pulses)
 
         if cruise_pulses > 0:
             cruise_freq = _frequency_from_rpm(speed_rpm, pulses_per_rev)
-            _send_pulses_wave(pi, PUL, cruise_freq, cruise_pulses)
+            _send_pulses(chip, PUL, cruise_freq, cruise_pulses)
 
-        pi.write(ENA, 1)  # Disable driver
+        lgpio.tx_pulse(chip, PUL, 0, 0, 0, 0)
+        lgpio.gpio_write(chip, PUL, 0)
+        lgpio.gpio_write(chip, ENA, 1)  # Disable driver
         print("Done: moved for 10 seconds.")
     finally:
-        pi.wave_clear()
-        pi.stop()
+        try:
+            lgpio.tx_pulse(chip, PUL, 0, 0, 0, 0)
+        except Exception:
+            pass
+        for pin in (PUL, DIR, ENA):
+            try:
+                lgpio.gpio_free(chip, pin)
+            except Exception:
+                pass
+        try:
+            lgpio.gpiochip_close(chip)
+        except Exception:
+            pass
 
 
 def main():

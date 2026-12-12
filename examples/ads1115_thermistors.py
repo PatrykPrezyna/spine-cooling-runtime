@@ -1,4 +1,4 @@
-"""Scan every ADS1115 on I2C bus 1 and bus 6 as a thermistor.
+"""Scan every ADS1115 on I2C bus 1 and bus 3 as a thermistor.
 
 Eight chips (0x48–0x4B on each bus), four pins each. Every pin is converted
 with the thermistor table so a sensor plugged into a pressure or flow chip
@@ -9,7 +9,7 @@ Hit ENTER to stop. Pass a bus number to read only that bus:
 
     python examples/ads1115_thermistors.py
     python examples/ads1115_thermistors.py 1
-    python examples/ads1115_thermistors.py 6
+    python examples/ads1115_thermistors.py 3
 
 Uses the shared MA300TA103C table from ``data/calibration/``.
 
@@ -18,8 +18,8 @@ Tip, Cartrige Out, Catheter In, Catheter Out, Cartrige In,
 Coolplate 1, Coolplate 2, Room Temp, Animal 1–4, Reserve 1–4.
 AIN0 is the first pin of each group of four.
 
-- TH1–TH4   Tip, Cartrige Out, Catheter In, Catheter Out — i2c-6 0x4B AIN0–AIN3
-- TH5–TH8   Cartrige In, Coolplate 1, Coolplate 2, Room Temp — i2c-6 0x4A AIN0–AIN3
+- TH1–TH4   Tip, Cartrige Out, Catheter In, Catheter Out — i2c-3 0x4B AIN0–AIN3
+- TH5–TH8   Cartrige In, Coolplate 1, Coolplate 2, Room Temp — i2c-3 0x4A AIN0–AIN3
 - TH9–TH12  Animal 1, Animal 2, Animal 3, Animal 4 — i2c-1 0x48 AIN0–AIN3
 - TH13–TH16 Reserve 1, Reserve 2, Reserve 3, Reserve 4 — i2c-1 0x49 AIN0–AIN3
 """
@@ -48,10 +48,10 @@ from thermistor_conversion import (  # noqa: E402  # pyright: ignore[reportMissi
     voltage_to_celsius,
 )
 
-# Thermistor chips, including the cartridge group at i2c-6 0x4A and the
+# Thermistor chips, including the cartridge group at i2c-3 0x4A and the
 # animal group at i2c-1 0x48. Pressure and flow chips are included so a
 # thermistor on the wrong converter still shows up.
-BUSES = (1, 6)
+BUSES = (1, 3)
 ADDRESSES = (0x48, 0x49, 0x4A, 0x4B)
 CHIPS = tuple((bus_id, address) for bus_id in BUSES for address in ADDRESSES)
 # Bus-1 temperature addresses only; ads1115_thermistor_calibrate.py still imports this.

@@ -6,7 +6,7 @@ and calibration. One chip serves two sensors. Hit ENTER to stop.
     python examples/ads1115_pressure.py
 
 Configured clinical sensors are on I2C bus 1. Channel 4 (CSF) is the
-animal-study sensor on I2C bus 6.
+animal-study sensor on I2C bus 3.
 """
 
 from __future__ import annotations

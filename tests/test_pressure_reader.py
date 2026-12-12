@@ -142,12 +142,12 @@ class ConfigCalibrationTests(unittest.TestCase):
         self.assertEqual(pressure_cfg(config)["i2c_addresses"], [0x4A, 0x4B])
         csf_cfg = pressure_cfg(config)["channel_configs"][ANIMAL_STUDY_CSF_CHANNEL]
         self.assertTrue(csf_cfg["animal_study_only"])
-        self.assertEqual(int(csf_cfg["i2c_bus"]), 6)
+        self.assertEqual(int(csf_cfg["i2c_bus"]), 3)
         self.assertEqual(int(csf_cfg["i2c_address"]), 0x48)
         endpoints = channel_endpoints(pressure_cfg(config))
         self.assertEqual(endpoints[0], (1, 0x4A, 0))
         self.assertEqual(endpoints[2], (1, 0x4B, 0))
-        self.assertEqual(endpoints[ANIMAL_STUDY_CSF_CHANNEL], (6, 0x48, 0))
+        self.assertEqual(endpoints[ANIMAL_STUDY_CSF_CHANNEL], (3, 0x48, 0))
         self.assertEqual(
             pressure_labels_from_config(config),
             ["Pump In", "Pump Out", "Catheter In", "Catheter Out", "CSF"],
@@ -248,7 +248,7 @@ class ReaderMeasuringChainTests(unittest.TestCase):
         reader = ADS1115PressureReader(config)
         self.assertEqual(
             reader.channel_endpoints[ANIMAL_STUDY_CSF_CHANNEL],
-            (6, 0x48, 0),
+            (3, 0x48, 0),
         )
         self.assertEqual(reader.animal_study_only_channels, {ANIMAL_STUDY_CSF_CHANNEL})
         self.assertNotIn(0, reader.animal_study_only_channels)

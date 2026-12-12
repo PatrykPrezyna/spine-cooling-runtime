@@ -1,4 +1,4 @@
-"""Simulated stepper driver (no pigpio, no background thread)."""
+"""Simulated stepper driver (no GPIO, no background thread)."""
 
 from __future__ import annotations
 

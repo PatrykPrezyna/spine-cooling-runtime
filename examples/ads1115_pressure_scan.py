@@ -1,6 +1,6 @@
 """Scan both I2C buses for a differential pressure sensor.
 
-Opens every ADS1115 at 0x48-0x4B on bus 1 and bus 6 and reads both
+Opens every ADS1115 at 0x48-0x4B on bus 1 and bus 3 and reads both
 differential pairs (P0-P1 and P2-P3). A missing chip is printed once and
 skipped. A channel that moves while you pump is highlighted, so a sensor
 on the wrong bus, chip, or pair still shows up.
@@ -16,7 +16,7 @@ Hit ENTER to stop. Pass a bus number to read only that bus:
 
     python examples/ads1115_pressure_scan.py
     python examples/ads1115_pressure_scan.py 1
-    python examples/ads1115_pressure_scan.py 6
+    python examples/ads1115_pressure_scan.py 3
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ try:
 except Exception:
     from adafruit_ads1x15.ads1115 import Mode  # pyright: ignore[reportMissingImports]
 
-BUSES = (1, 6)
+BUSES = (1, 3)
 ADDRESSES = (0x48, 0x49, 0x4A, 0x4B)
 CHIPS = tuple((bus_id, address) for bus_id in BUSES for address in ADDRESSES)
 PAIRS = ((0, 1, "P0-P1"), (2, 3, "P2-P3"))

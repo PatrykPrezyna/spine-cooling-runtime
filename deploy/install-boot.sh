@@ -31,90 +31,7 @@ remove_autostart() {
     fi
   fi
   echo "Removed desktop autostart for $DESKTOP_USER."
-  echo "Desktop auto-login and pigpiod were left as they are."
-}
-
-# Raspberry Pi OS Trixie dropped the pigpio apt package, and `make install`
-# does not add pigpiod.service. systemctl then reports that the unit does not exist.
-pigpiod_unit_present() {
-  systemctl cat pigpiod.service >/dev/null 2>&1
-}
-
-pigpiod_bin() {
-  if command -v pigpiod >/dev/null 2>&1; then
-    command -v pigpiod
-    return 0
-  fi
-  if [[ -x /usr/local/bin/pigpiod ]]; then
-    echo /usr/local/bin/pigpiod
-    return 0
-  fi
-  if [[ -x /usr/bin/pigpiod ]]; then
-    echo /usr/bin/pigpiod
-    return 0
-  fi
-  return 1
-}
-
-install_pigpiod_unit() {
-  local bin="$1"
-  echo "Writing /etc/systemd/system/pigpiod.service for $bin."
-  sudo tee /etc/systemd/system/pigpiod.service >/dev/null <<EOF
-[Unit]
-Description=Daemon required to control GPIO pins via pigpio
-After=network.target
-
-[Service]
-Type=forking
-ExecStart=$bin -l
-ExecStop=/bin/systemctl kill pigpiod
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  sudo systemctl daemon-reload
-}
-
-build_pigpio() {
-  local src="/tmp/pigpio-79"
-  echo "pigpio is not packaged on this image. Building pigpio v79."
-  sudo apt-get update
-  sudo apt-get install -y python3-setuptools python3-full python3-dev make gcc wget
-  rm -rf "$src"
-  wget -O /tmp/pigpio-v79.tar.gz https://github.com/joan2937/pigpio/archive/refs/tags/v79.tar.gz
-  tar -C /tmp -zxf /tmp/pigpio-v79.tar.gz
-  make -C "$src" -j"$(nproc)"
-  sudo make -C "$src" install
-  sudo ldconfig
-}
-
-ensure_pigpiod() {
-  if pigpiod_unit_present; then
-    return 0
-  fi
-
-  echo "pigpiod.service is not installed."
-  local bin=""
-  bin="$(pigpiod_bin || true)"
-  if [[ -z "$bin" ]]; then
-    echo "Trying apt for pigpio."
-    sudo apt-get update
-    sudo apt-get install -y pigpio python3-pigpio || true
-    sudo systemctl daemon-reload || true
-    bin="$(pigpiod_bin || true)"
-  fi
-  if pigpiod_unit_present; then
-    return 0
-  fi
-  if [[ -z "$bin" ]]; then
-    build_pigpio
-    bin="$(pigpiod_bin || true)"
-  fi
-  if [[ -z "$bin" ]]; then
-    echo "pigpiod is still not installed, so there is no unit to enable."
-    exit 1
-  fi
-  install_pigpiod_unit "$bin"
+  echo "Desktop auto-login was left as it is."
 }
 
 if [[ "${1:-}" == "--remove" ]]; then
@@ -128,11 +45,24 @@ if [[ ! -x "$ROOT/venv/bin/python" ]]; then
   exit 1
 fi
 
-echo "Enabling pigpiod so the pump is ready before the UI."
-ensure_pigpiod
-if ! sudo systemctl enable --now pigpiod; then
-  echo "Could not start pigpiod. pigpio does not run on a Raspberry Pi 5."
-  sudo systemctl status pigpiod --no-pager || true
+echo "Installing the Pi 5 GPIO library (lgpio)."
+sudo apt-get update
+sudo apt-get install -y python3-lgpio liblgpio-dev
+
+if systemctl cat pigpiod.service >/dev/null 2>&1 || [[ -e /etc/systemd/system/pigpiod.service ]]; then
+  echo "Masking pigpiod. Step pulses are timed in the app."
+  sudo systemctl disable pigpiod || true
+  sudo rm -f /etc/systemd/system/pigpiod.service
+  sudo systemctl daemon-reload
+  sudo systemctl mask pigpiod || true
+  sudo systemctl reset-failed pigpiod || true
+fi
+
+if ! "$ROOT/venv/bin/python" -c "import lgpio, RPi.GPIO"; then
+  echo "The virtualenv cannot import lgpio and rpi-lgpio."
+  echo "From the repo, with the virtualenv active:"
+  echo "  pip uninstall -y RPi.GPIO pigpio"
+  echo "  pip install -r requirements.txt"
   exit 1
 fi
 

@@ -1,32 +1,119 @@
-"""Pulse/dir/enable stepper driver (TB6600/TB600 style) for Raspberry Pi.
+"""Pulse/dir/enable stepper driver (TB6600/TB600 style) for a Raspberry Pi 5.
 
-Requires the pigpio daemon (``sudo pigpiod``) for STEP pulse timing.
+STEP timing uses ``lgpio`` software pulses on the RP1 40-pin header. No GPIO
+daemon is required. ``lgpio.tx_pwm`` stops at 10 kHz, and the pump's top
+speed is about 20.8 kHz, so continuous motion uses ``tx_pulse`` widths.
 """
 
 import time
-from threading import Event, Lock, Thread
+from threading import Event, RLock, Thread
 from typing import Optional
 
 try:
-    import pigpio  # type: ignore
+    import lgpio  # type: ignore
 
-    _PIGPIO_AVAILABLE = True
+    _LGPIO_AVAILABLE = True
 except ImportError:  # pragma: no cover - optional dep at runtime
-    pigpio = None  # type: ignore
-    _PIGPIO_AVAILABLE = False
+    lgpio = None  # type: ignore
+    _LGPIO_AVAILABLE = False
 
-PIGPIO_START_HELP = (
-    "The pigpio daemon is not running. Start it on the Raspberry Pi:\n"
-    "  sudo systemctl enable pigpiod\n"
-    "  sudo systemctl start pigpiod\n"
-    "Or for the current session only:\n"
-    "  sudo pigpiod\n"
-    "Verify with: pigs t"
+LGPIO_INSTALL_HELP = (
+    "The Raspberry Pi 5 GPIO library is not available. On the Pi:\n"
+    "  sudo apt install -y python3-lgpio liblgpio-dev\n"
+    "  pip install lgpio rpi-lgpio\n"
+    "The desktop user must be in the gpio group, then log out and back in:\n"
+    "  sudo usermod -aG gpio \"$USER\""
 )
 
 
-class PigpioUnavailableError(RuntimeError):
-    """Raised when the pigpio daemon or module is not available."""
+def step_half_period_us(frequency_hz: float) -> int:
+    """High and low time, in microseconds, for a 50% STEP square wave.
+
+    Pulse times are integer microseconds in the range lgpio accepts
+    (1 .. 999999). Two microseconds is the floor the TB6600 will still see.
+    """
+    freq = max(1.0, float(frequency_hz))
+    half = int(round(1_000_000.0 / freq / 2.0))
+    if half < 2:
+        return 2
+    if half > 999_999:
+        return 999_999
+    return half
+
+
+def _chip_info(handle: int):
+    if lgpio is None:
+        return None
+    try:
+        return lgpio.gpio_get_chip_info(handle)
+    except Exception:
+        return None
+
+
+def _chip_text(handle: int) -> str:
+    info = _chip_info(handle)
+    if isinstance(info, (list, tuple)):
+        return " ".join(
+            str(part) for part in info if not isinstance(part, (int, float))
+        )
+    if isinstance(info, str):
+        return info
+    return ""
+
+
+def _chip_lines(handle: int) -> int:
+    info = _chip_info(handle)
+    if isinstance(info, (list, tuple)):
+        counts = [part for part in info if isinstance(part, int) and part > 1]
+        if counts:
+            return int(counts[0])
+    return 0
+
+
+def open_header_gpiochip() -> int:
+    """Open the gpiochip for the 40-pin header.
+
+    Current Pi 5 kernels expose the RP1 header as a chip whose name contains
+    ``rp1`` (usually ``/dev/gpiochip0``). Older Pi 5 images used gpiochip4.
+    """
+    if not _LGPIO_AVAILABLE or lgpio is None:
+        raise GpioUnavailableError(LGPIO_INSTALL_HELP)
+
+    fallback: Optional[int] = None
+    for index in range(10):
+        try:
+            handle = lgpio.gpiochip_open(index)
+        except Exception:
+            continue
+        if not isinstance(handle, int) or handle < 0:
+            continue
+        if "rp1" in _chip_text(handle).lower():
+            if fallback is not None:
+                try:
+                    lgpio.gpiochip_close(fallback)
+                except Exception:
+                    pass
+            return handle
+        if fallback is None and _chip_lines(handle) >= 28:
+            fallback = handle
+            continue
+        try:
+            lgpio.gpiochip_close(handle)
+        except Exception:
+            pass
+    if fallback is not None:
+        return fallback
+    raise GpioUnavailableError(
+        "Could not open the 40-pin header gpiochip.\n\n" + LGPIO_INSTALL_HELP
+    )
+
+
+class GpioUnavailableError(RuntimeError):
+    """Raised when lgpio or the 40-pin header is not available."""
+
+
+# Existing startup code catches this name.
+PigpioUnavailableError = GpioUnavailableError
 
 
 class TB6600Driver:
@@ -39,11 +126,6 @@ class TB6600Driver:
 
     DRIVER_NAME = "TB6600"
     SUPPORTED_MICROSTEPPING = (1, 2, 4, 8, 16, 32, 64, 128, 256)
-
-    # pigpio's DMA "soft" PWM is set with a duty range of 0..PWM_RANGE.
-    # 50% gives a clean square wave, which is what step drivers expect.
-    _PIGPIO_PWM_RANGE = 1000
-    _PIGPIO_PWM_DUTY = 500  # 50%
 
     def __init__(self, config: dict):
         """
@@ -89,100 +171,135 @@ class TB6600Driver:
         self.enabled: bool = False
         self.position_steps: int = 0
         self.fault: bool = False
-        self._lock = Lock()
+        self._lock = RLock()
         self._continuous_stop_event = Event()
         self._continuous_thread: Optional[Thread] = None
         self._continuous_direction: int = 1
         self._continuous_target_rpm: float = 0.0
         self._continuous_current_rpm: float = 0.0
+        self._chip: Optional[int] = None
 
-        # pigpio daemon is required (no RPi.GPIO fallback).
-        self._pi = None
-        if not _PIGPIO_AVAILABLE:
-            raise PigpioUnavailableError(
-                f"{self.DRIVER_NAME}: pigpio Python module is not installed.\n"
-                f"Install with: sudo apt install -y pigpio python3-pigpio\n\n"
-                f"{PIGPIO_START_HELP}"
-            )
-        try:
-            pi = pigpio.pi()  # type: ignore[union-attr]
-            if pi.connected:
-                self._pi = pi
-            else:
-                try:
-                    pi.stop()
-                except Exception:
-                    pass
-        except Exception as exc:
-            raise PigpioUnavailableError(
-                f"{self.DRIVER_NAME}: cannot connect to pigpio ({exc}).\n\n{PIGPIO_START_HELP}"
-            ) from exc
-
-        if self._pi is None:
-            raise PigpioUnavailableError(
-                f"{self.DRIVER_NAME}: pigpio daemon is not connected.\n\n{PIGPIO_START_HELP}"
-            )
-
+        self._chip = open_header_gpiochip()
         self._initialize_gpio()
 
         if self.enable_on_startup:
             self.enable()
 
+    def _check(self, rc: object, what: str) -> None:
+        if isinstance(rc, int) and rc < 0 and lgpio is not None:
+            try:
+                text = lgpio.error_text(rc)
+            except Exception:
+                text = str(rc)
+            raise RuntimeError(f"{self.DRIVER_NAME}: {what} failed ({text})")
+
     def _write_pin(self, pin: int, level: int) -> None:
-        pi = self._pi
-        assert pi is not None
-        pi.write(pin, 1 if level else 0)
+        chip = self._chip
+        assert chip is not None and lgpio is not None
+        lgpio.gpio_write(chip, pin, 1 if level else 0)
 
     def _initialize_gpio(self) -> None:
         """Configure GPIO pins for STEP, DIR and ENABLE outputs."""
         try:
-            pi = self._pi
-            assert pi is not None
-            for pin in (self.pin_step, self.pin_dir, self.pin_enable):
-                pi.set_mode(pin, pigpio.OUTPUT)  # type: ignore[union-attr]
-                pi.write(pin, 0)
-            pi.set_PWM_range(self.pin_step, self._PIGPIO_PWM_RANGE)
-            pi.set_PWM_dutycycle(self.pin_step, 0)
-            pi.write(self.pin_enable, 1 if self._en_off_level_logical() else 0)
+            chip = self._chip
+            assert chip is not None and lgpio is not None
+            claims = (
+                (self.pin_step, 0),
+                (self.pin_dir, 0),
+                (self.pin_enable, self._en_off_level_logical()),
+            )
+            for pin, level in claims:
+                self._check(
+                    lgpio.gpio_claim_output(chip, pin, level=level),
+                    f"claim GPIO {pin}",
+                )
 
             self.is_initialized = True
             print(
                 f"{self.DRIVER_NAME} initialized on GPIO "
                 f"(ENA={self.pin_enable}, PUL={self.pin_step}, DIR={self.pin_dir}) "
-                f"@ 1/{self.microstepping} step [backend=pigpio]"
+                f"@ 1/{self.microstepping} step [backend=lgpio]"
             )
         except Exception as exc:
             print(f"Error initializing {self.DRIVER_NAME}: {exc}")
             self.is_initialized = False
+            self._teardown_lgpio()
             raise
 
     def cleanup(self) -> None:
         """Release GPIO resources and disable the driver."""
         self.stop_continuous()
         if not self.is_initialized:
-            self._teardown_pigpio()
+            self._teardown_lgpio()
             return
         try:
-            pi = self._pi
-            assert pi is not None
-            pi.set_PWM_dutycycle(self.pin_step, 0)
-            pi.write(self.pin_step, 0)
-            pi.write(self.pin_enable, 1 if self._en_off_level_logical() else 0)
+            self._stop_step_pulses()
+            self._write_pin(self.pin_enable, self._en_off_level_logical())
             print(f"{self.DRIVER_NAME}: GPIO cleaned up")
         except Exception as exc:
             print(f"Error cleaning up {self.DRIVER_NAME}: {exc}")
         finally:
-            self._teardown_pigpio()
+            self._teardown_lgpio()
             self.is_initialized = False
             self.enabled = False
 
-    def _teardown_pigpio(self) -> None:
-        if self._pi is not None:
+    def _stop_step_pulses(self) -> None:
+        chip = self._chip
+        if chip is None or lgpio is None:
+            return
+        try:
+            lgpio.tx_pulse(chip, self.pin_step, 0, 0, 0, 0)
+        except Exception:
+            pass
+        try:
+            lgpio.gpio_write(chip, self.pin_step, 0)
+        except Exception:
+            pass
+
+    def _start_step_train(self, half_us: int) -> bool:
+        """Run a 50% STEP square wave until the next train or a stop.
+
+        A new infinite train replaces the current one at the end of the
+        pulse already in progress. If the pulse queue is full, clear it
+        and start this width immediately.
+        """
+        chip = self._chip
+        if chip is None or lgpio is None:
+            return False
+        half = max(2, min(int(half_us), 999_999))
+        try:
+            rc = lgpio.tx_pulse(chip, self.pin_step, half, half, 0, 0)
+            if isinstance(rc, int) and rc < 0:
+                lgpio.tx_pulse(chip, self.pin_step, 0, 0, 0, 0)
+                rc = lgpio.tx_pulse(chip, self.pin_step, half, half, 0, 0)
+            if isinstance(rc, int) and rc < 0:
+                print(
+                    f"{self.DRIVER_NAME}: step train failed "
+                    f"({half} us half-period, {lgpio.error_text(rc)})"
+                )
+                return False
+            return True
+        except Exception as exc:
+            print(f"{self.DRIVER_NAME}: step train failed ({half} us half-period): {exc}")
+            return False
+
+    def _teardown_lgpio(self) -> None:
+        chip = self._chip
+        if chip is None:
+            return
+        self._stop_step_pulses()
+        self._chip = None
+        if lgpio is None:
+            return
+        for pin in (self.pin_step, self.pin_dir, self.pin_enable):
             try:
-                self._pi.stop()
+                lgpio.gpio_free(chip, pin)
             except Exception:
                 pass
-            self._pi = None
+        try:
+            lgpio.gpiochip_close(chip)
+        except Exception:
+            pass
 
     def __del__(self):
         try:
@@ -229,7 +346,7 @@ class TB6600Driver:
             'position_steps': self.position_steps,
             'microstepping': self.microstepping,
             'en_active_high': self.en_active_high,
-            'backend': 'pigpio',
+            'backend': 'lgpio',
         }
 
     def set_microstepping(self, microstepping: int) -> int:
@@ -341,7 +458,7 @@ class TB6600Driver:
             applied_start_rpm = max(0.1, min(applied_start_rpm, target_rpm))
 
             self._write_pin(self.pin_dir, 1 if direction > 0 else 0)
-            time.sleep(0.000002)
+            time.sleep(0.000005)
 
             if applied_ramp_seconds > 0:
                 target_hz = self._frequency_from_rpm(target_rpm)
@@ -380,7 +497,7 @@ class TB6600Driver:
             self.position_steps = position_steps
 
     # ------------------------------------------------------------------
-    # Continuous stepping (background thread + DMA/PWM)
+    # Continuous stepping (background thread + lgpio pulse train)
     # ------------------------------------------------------------------
     def start_continuous(
         self,
@@ -441,14 +558,7 @@ class TB6600Driver:
         """Internal stop helper; caller must hold _lock."""
         self._continuous_stop_event.set()
         if self.is_initialized:
-            try:
-                pi = self._pi
-                assert pi is not None
-                pi.wave_tx_stop()
-                pi.set_PWM_dutycycle(self.pin_step, 0)
-                pi.write(self.pin_step, 0)
-            except Exception:
-                pass
+            self._stop_step_pulses()
         thread = self._continuous_thread
         if thread and thread.is_alive():
             thread.join(timeout=0.5)
@@ -459,37 +569,12 @@ class TB6600Driver:
     def _half_period_us_for_rpm(self, rpm: float) -> int:
         """Half the STEP period (microseconds) for the given RPM."""
         freq_hz = max(1.0, self._frequency_from_rpm(max(0.1, float(rpm))))
-        return max(1, int(round(1_000_000.0 / freq_hz / 2.0)))
-
-    def _build_square_wave(self, half_period_us: int) -> Optional[int]:
-        """Create a repeating 50%-duty STEP square wave; return its wave id.
-
-        Uses pigpio waveforms (1 us resolution) instead of ``set_PWM_frequency``.
-        Soft-PWM only offers ~18 discrete frequencies, so step rates snap to
-        coarse values (e.g. every RPM from ~56 to ~112 collapses onto 4000 Hz,
-        then jumps to 8000 Hz). Waves give effectively continuous step rates.
-        """
-        pi = self._pi
-        if pi is None:
-            return None
-        half = max(1, int(half_period_us))
-        try:
-            pi.wave_add_new()
-            pi.wave_add_generic(
-                [
-                    pigpio.pulse(1 << self.pin_step, 0, half),  # type: ignore[union-attr]
-                    pigpio.pulse(0, 1 << self.pin_step, half),  # type: ignore[union-attr]
-                ]
-            )
-            return pi.wave_create()
-        except Exception as exc:
-            print(f"{self.DRIVER_NAME}: wave create failed ({half} us half-period): {exc}")
-            return None
+        return step_half_period_us(freq_hz)
 
     def _continuous_loop(self, ramp_seconds: float) -> None:
-        """Background step loop using pigpio waveforms for true continuous movement."""
-        pi = self._pi
-        assert pi is not None
+        """Background step loop. lgpio times the square wave, not this thread."""
+        if self._chip is None:
+            return
 
         ramp_duration = max(0.0, float(ramp_seconds))
         if ramp_duration > 0:
@@ -521,15 +606,13 @@ class TB6600Driver:
             return self._continuous_current_rpm
 
         current_direction, _ = current_state()
-        active_wid: Optional[int] = None
         last_half_us = -1
         try:
-            pi.wave_tx_stop()
-            pi.wave_clear()
-            pi.write(self.pin_dir, 1 if current_direction > 0 else 0)
-            time.sleep(0.000002)
+            self._stop_step_pulses()
+            self._write_pin(self.pin_dir, 1 if current_direction > 0 else 0)
+            time.sleep(0.000005)
         except Exception as exc:
-            print(f"{self.DRIVER_NAME}: wave init failed: {exc}")
+            print(f"{self.DRIVER_NAME}: pulse init failed: {exc}")
             return
 
         try:
@@ -537,64 +620,20 @@ class TB6600Driver:
                 direction, target_rpm = current_state()
                 if direction != current_direction:
                     current_direction = direction
-                    pi.write(self.pin_dir, 1 if current_direction > 0 else 0)
-                    time.sleep(0.000002)
+                    self._stop_step_pulses()
+                    self._write_pin(self.pin_dir, 1 if current_direction > 0 else 0)
+                    time.sleep(0.000005)
+                    last_half_us = -1
 
                 current_rpm = advance_ramp(target_rpm)
                 half_us = self._half_period_us_for_rpm(current_rpm)
 
-                if half_us != last_half_us:
-                    new_wid = self._build_square_wave(half_us)
-                    if new_wid is not None and new_wid >= 0:
-                        try:
-                            if active_wid is None:
-                                pi.wave_send_repeat(new_wid)
-                            else:
-                                # Sync switch: new wave starts after the current
-                                # cycle finishes, so there is no missed/short pulse.
-                                pi.wave_send_using_mode(
-                                    new_wid, pigpio.WAVE_MODE_REPEAT_SYNC  # type: ignore[union-attr]
-                                )
-                                deadline = time.perf_counter() + 0.25
-                                while time.perf_counter() < deadline:
-                                    try:
-                                        if pi.wave_tx_at() == new_wid:
-                                            break
-                                    except Exception:
-                                        break
-                                    time.sleep(0.001)
-                                try:
-                                    pi.wave_delete(active_wid)
-                                except Exception:
-                                    pass
-                            active_wid = new_wid
-                            last_half_us = half_us
-                        except Exception as exc:
-                            print(
-                                f"{self.DRIVER_NAME}: wave send failed "
-                                f"({half_us} us half-period): {exc}"
-                            )
-                            try:
-                                pi.wave_delete(new_wid)
-                            except Exception:
-                                pass
+                if half_us != last_half_us and self._start_step_train(half_us):
+                    last_half_us = half_us
                 # Polling interval for smooth ramp updates without high CPU load.
                 self._sleep_precise(0.02)
         finally:
-            try:
-                pi.wave_tx_stop()
-            except Exception:
-                pass
-            if active_wid is not None:
-                try:
-                    pi.wave_delete(active_wid)
-                except Exception:
-                    pass
-            try:
-                pi.set_PWM_dutycycle(self.pin_step, 0)
-                pi.write(self.pin_step, 0)
-            except Exception:
-                pass
+            self._stop_step_pulses()
 
 
 STSPIN220Driver = TB6600Driver

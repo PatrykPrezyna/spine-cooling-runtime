@@ -1,7 +1,7 @@
 """4–20 mA flow sensor on a single-ended ADS1115 input.
 
 The loop is dropped across a shunt (default 220 Ω) at analog input 0 of
-the ADS1115 at 0x49 on I2C bus 6. Voltage → current → linear ml/min.
+the ADS1115 at 0x49 on I2C bus 3 (GPIO 22/23 on a Pi 5). Voltage → current → linear ml/min.
 
 20 mA × 220 Ω = 4.40 V, so PGA gain 2/3 (±6.144 V) is required.
 """
@@ -67,7 +67,7 @@ class ADS1115FlowReader:
     def __init__(self, config: dict):
         fs_cfg = flow_cfg(config)
         self.enabled = bool(fs_cfg.get("enabled", False))
-        self.i2c_bus = int(fs_cfg.get("i2c_bus", 6))
+        self.i2c_bus = int(fs_cfg.get("i2c_bus", 3))
         self.i2c_address = int(fs_cfg.get("i2c_address", 0x49))
         self.analog_input = int(fs_cfg.get("analog_input", 0))
         self.shunt_ohm = float(fs_cfg.get("shunt_ohm", _DEFAULT_SHUNT_OHM))

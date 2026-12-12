@@ -9,12 +9,12 @@ chip serves two sensors, all on I2C bus 1:
     channel 3 → address[1] (i2c-1 0x4B, catheter), P2-P3
 
 Channel 4 is the CSF pressure sensor. It is for the animal study only and
-is not part of the clinical device. It uses the spare ADS1115 on I2C bus 6
-at 0x48, differential P0-P1 (bus 6 address 0x48 is otherwise unused; 0x49 is
-flow, 0x4A/0x4B are thermistors).
+is not part of the clinical device. It uses the spare ADS1115 on I2C bus 3
+at 0x48, differential P0-P1 (bus 3 address 0x48 is otherwise unused; 0x49 is
+flow, 0x4A/0x4B are thermistors). Bus 3 is GPIO 22/23 on a Pi 5.
 
 These chips are not the thermistor converters. Temperatures use i2c-1
-0x48/0x49 and i2c-6 0x4A/0x4B. A missing chip does not drop the others;
+0x48/0x49 and i2c-3 0x4A/0x4B. A missing chip does not drop the others;
 each address is opened on its own.
 
 Conversion matches the simple example: linear mV → bar.
@@ -49,7 +49,7 @@ _DEFAULT_DATA_RATE = 860
 
 # CSF pressure. Animal study only — not part of the clinical device.
 ANIMAL_STUDY_CSF_CHANNEL = 4
-_ANIMAL_STUDY_CSF_BUS = 6
+_ANIMAL_STUDY_CSF_BUS = 3
 _ANIMAL_STUDY_CSF_ADDRESS = 0x48
 _ANIMAL_STUDY_CSF_PAIR = 0
 
@@ -70,7 +70,7 @@ def channel_endpoints(ps_cfg: dict) -> dict[int, tuple[int, int, int]]:
 
     Channels 0–3 stay on ``i2c_bus`` (default 1), two differential pairs per
     chip in ``i2c_addresses``. Channel 4 is the animal-study CSF sensor and
-    is fixed to I2C bus 6 address 0x48 pair P0-P1 unless ``channel_configs``
+    is fixed to I2C bus 3 address 0x48 pair P0-P1 unless ``channel_configs``
     overrides the bus, address, or pair.
     """
     raw_channels = ps_cfg.get("channels", [0, 1, 2, 3])

@@ -53,17 +53,8 @@ else
   PY="$(command -v python3)"
 fi
 
-# The desktop is up, but the compositor and pigpio need a moment after login.
+# The desktop is up, but the compositor needs a moment after login.
 sleep 3
-for _ in $(seq 1 30); do
-  if [[ -S /run/pigpio.sock || -S /var/run/pigpio.sock ]]; then
-    break
-  fi
-  if command -v pigs >/dev/null 2>&1 && pigs t >/dev/null 2>&1; then
-    break
-  fi
-  sleep 1
-done
 
 if [[ -f "$LOG" ]]; then
   size="$(stat -c%s "$LOG" 2>/dev/null || echo 0)"

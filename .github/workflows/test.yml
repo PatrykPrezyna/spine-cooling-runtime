@@ -16,7 +16,7 @@ jobs:
           python-version: "3.11"
 
       # PyQt6's offscreen plugin links these at import time. The Raspberry Pi
-      # packages in requirements.txt (pigpio, Blinka, ADS1115) are not
+      # packages in requirements.txt (lgpio, Blinka, ADS1115) are not
       # imported by the unit tests, so they stay off this job.
       - name: Install Qt libraries
         run: |

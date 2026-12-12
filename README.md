@@ -1,6 +1,195 @@
 # Spine Cooling Runtime
 
-Raspberry Pi 4 application for the spine-cooling prototype: touchscreen UI, sensors, peristaltic pump, compressor, and session logs.
+Raspberry Pi 5 application for the spine-cooling prototype: touchscreen UI, sensors, peristaltic pump, compressor, and session logs.
+
+## Start here
+
+A new Raspberry Pi starts at [step 1](#1-flash-the-card). Run the command blocks from step 1 through step 9, in that order. The first commands on the Pi create the spine Wi-Fi, typed at the keyboard. SSH starts at step 3, to `10.42.0.1`.
+
+[Run](#run) is for a PC, or for a Pi that already opens the app. Do not begin there on a new image.
+
+
+## Set up a new Raspberry Pi 5
+
+Do these steps once, in order, on a blank SD card. Stay logged in as the user you create in the Imager. The power hat uses the same 40-pin header and the same BCM numbers as `config.yaml` and [documentation/power-hat-gpio.md](documentation/power-hat-gpio.md). GPIO 22 (SDA) and GPIO 23 (SCL) need 2.2 kΩ–4.7 kΩ pull-ups to 3.3 V.
+
+Power the board with the official 27 W USB-C supply. A weaker supply lets the Pi throttle, and the pump step timing drifts.
+
+### 1. Flash the card
+
+On the PC:
+
+```bash
+winget install -e --id RaspberryPiFoundation.RaspberryPiImager
+```
+
+Writing the card stays in that window. A scripted write has to name a physical disk, and the wrong number erases a PC drive. In the Imager:
+
+1. Device: **Raspberry Pi 5**.
+2. OS: **Raspberry Pi OS (64-bit)** with the desktop (Debian 13 as of this note). The Lite image has no touchscreen session, so the app will not open at boot.
+3. Storage: the SD card.
+4. OS customisation: hostname `spine`, password from the team KeePass, SSH with password authentication, and the Wi-Fi country. Raspberry Pi Connect is optional. The Pi will host its own Wi-Fi, so a lab network is not required here.
+5. Write the card, put it in the Pi, and connect a keyboard, the screen, and the power hat. Plug the Pi's Ethernet into a network with internet. The laptop stays off that Ethernet port.
+
+### 2. Start the spine Wi-Fi
+
+On the Pi, with the keyboard. Replace the password (8 characters or more) and store it in the team KeePass. Replace `US` with the two-letter country code if it is different.
+
+```bash
+sudo apt update
+sudo apt install -y dnsmasq-base
+sudo raspi-config nonint do_wifi_country US
+sudo rfkill unblock wifi
+sudo nmcli device wifi hotspot ifname wlan0 ssid spine password "YourPassword123"
+sudo nmcli connection modify Hotspot connection.id spine connection.autoconnect yes
+ip -4 addr show wlan0
+```
+
+`wlan0` should show `10.42.0.1`. The network name `spine` comes back on every boot. The Pi's Wi-Fi is the access point, so it cannot also join the lab Wi-Fi. Ethernet is how `apt` and `git clone` reach the internet.
+
+### 3. Connect the laptop and log in
+
+On the laptop, join the Wi-Fi named `spine`, then:
+
+```bash
+ssh <user>@10.42.0.1
+```
+
+`<user>` is the account from the Imager. Every later `ssh` line uses this address. FileZilla uses it too, port 22.
+
+### 4. Update the OS and install packages
+
+On the Pi, over that SSH session. The first commands remove `pigpiod`. That daemon does not run on a Pi 5, and a boot line that says `Failed to start pigpiod.service` comes from it. The pump does not use it. `mask` fails while a real unit file is still at `/etc/systemd/system/pigpiod.service`, so that file is deleted first.
+
+```bash
+sudo systemctl disable pigpiod || true
+sudo rm -f /etc/systemd/system/pigpiod.service
+sudo systemctl daemon-reload
+sudo systemctl mask pigpiod
+sudo systemctl reset-failed pigpiod || true
+sudo apt update
+sudo apt full-upgrade -y
+sudo apt install -y \
+  git python3-venv python3-dev python3-pip \
+  i2c-tools python3-lgpio liblgpio-dev \
+  libxcb-cursor0 libxcb-xinerama0 libxcb-shape0 \
+  libqt6gui6 libqt6core6 qt6-qpa-plugins
+```
+
+### 5. Turn on I2C and SPI
+
+I2C1 is the header bus on GPIO 2 and GPIO 3 (`/dev/i2c-1`). The second bus is GPIO 22 and GPIO 23, which the Pi 5 exposes as I2C3 (`/dev/i2c-3`). The line has to say `pins_22_23`: that overlay's other pin pair is GPIO 6 and GPIO 7, and GPIO 6 is the acoustic output.
+
+```bash
+sudo raspi-config nonint do_ssh 0
+sudo raspi-config nonint do_i2c 0
+sudo raspi-config nonint do_spi 0
+grep -q '^dtoverlay=i2c3-pi5,pins_22_23' /boot/firmware/config.txt \
+  || echo 'dtoverlay=i2c3-pi5,pins_22_23' | sudo tee -a /boot/firmware/config.txt
+sudo reboot
+```
+
+### 6. Check both I2C buses
+
+The reboot closed SSH. Join Wi-Fi `spine` again, then:
+
+```bash
+ssh <user>@10.42.0.1
+ls /dev/i2c-1 /dev/i2c-3
+sudo i2cdetect -y 1
+sudo i2cdetect -y 3
+groups
+sudo usermod -aG gpio,i2c,spi "$USER"
+exit
+```
+
+With the hat connected, the first three commands print this. `ls` names both buses. Each `i2cdetect` grid shows `48`, `49`, `4a`, and `4b` on row `40:`.
+
+```text
+/dev/i2c-1  /dev/i2c-3
+
+     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f
+00:                         -- -- -- -- -- -- -- --
+10: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
+20: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
+30: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
+40: -- -- -- -- -- -- -- -- 48 49 4a 4b -- -- -- --
+50: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
+60: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --
+70: -- -- -- -- -- -- -- --
+```
+
+Bus 1 is animal thermistors (`48`), reserve thermistors (`49`), and the two pressure chips (`4a`, `4b`). Bus 3 is the animal-study CSF pressure chip (`48`), flow (`49`), and thermistors 0–7 (`4a`, `4b`). A missing `/dev/i2c-3`, or a row of `--` where those four addresses should be, means the connector, the overlay, or the pull-ups. `exit` drops the SSH session so the next login picks up `gpio` and `i2c`. On the Pi keyboard, log out of the desktop and log back in.
+
+### 7. Install the application
+
+```bash
+ssh <user>@10.42.0.1
+cd
+git clone https://github.com/PatrykPrezyna/spine-cooling-runtime.git
+cd spine-cooling-runtime
+python3 -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+```
+
+`requirements.txt` installs `rpi-lgpio`, which the app imports as `RPi.GPIO`. Pump steps are timed inside the app.
+
+### 8. Run it once from the terminal
+
+```bash
+cd ~/spine-cooling-runtime
+source venv/bin/activate
+python examples/ads1115_thermistors.py
+```
+
+Press Enter to stop the scan. Numbers in the 20–40 °C range mean that bus is reading a thermistor. Then:
+
+```bash
+python src/main.py
+```
+
+Close the window after the UI has opened. The boot log later is `logs/autostart.log`.
+
+### 9. Open the UI at every boot
+
+Same user, same repo:
+
+```bash
+cd ~/spine-cooling-runtime
+bash deploy/install-boot.sh
+sudo reboot
+```
+
+The script turns on desktop auto-login and starts the app when the desktop comes up. Closing the window leaves it closed until the next boot. A shutdown from the UI still halts the Pi. Remove the autostart with:
+
+```bash
+cd ~/spine-cooling-runtime
+bash deploy/install-boot.sh --remove
+```
+
+After the reboot the touchscreen should open the app on its own.
+
+Stepper wiring background: https://www.instructables.com/Raspberry-Pi-Python-and-a-TB6600-Stepper-Motor-Dri/
+
+### Open the desktop over the spine Wi-Fi
+
+The access point from step 2 is already up. The laptop stays on Wi-Fi `spine`. On the Pi:
+
+```bash
+sudo raspi-config nonint do_vnc 0
+sudo reboot
+```
+
+Join `spine` again and open a VNC client (RealVNC Viewer or TigerVNC) to `10.42.0.1`. SSH and FileZilla use that same address.
+
+To turn the access point off and join another Wi-Fi network:
+
+```bash
+sudo nmcli connection down spine
+sudo nmcli connection modify spine connection.autoconnect no
+sudo nmcli device wifi connect "YourHomeWiFi" password "YourWiFiPassword"
+```
 
 ## Repository map
 
@@ -22,7 +211,8 @@ data/calibration/      thermistor resistance tables loaded at runtime
 
 | You want to… | Open |
 |--------------|------|
-| Run on seted up Raspberry PI | `cd spine-cooling-runtime`, `source venv/bin/activate`, `src/main.py` |
+| Set up a new Raspberry Pi | [Set up a new Raspberry Pi 5](#set-up-a-new-raspberry-pi-5) |
+| Run on a Pi that is already set up | `cd spine-cooling-runtime`, `source venv/bin/activate`, `python src/main.py` |
 | Change operating states | `src/state_machine.py`, then `python tools/generate_state_machine_diagram.py` |
 | Change when a fault trips, and the text the operator sees | `src/safety_rules.py`, `src/fault_catalog.py`, then `python tools/generate_fault_list.py` |
 | Change pins, names, or limits | `config.yaml` |
@@ -50,7 +240,7 @@ data/calibration/      thermistor resistance tables loaded at runtime
 | `thermistor_conversion.py` | NTC voltage → °C, using `data/calibration/` |
 | `ads1115_pressure_reader.py` | Differential pressure |
 | `ads1115_flow_reader.py` | 4–20 mA flow |
-| `stepper_driver.py` | Peristaltic pump (TB6600 step/dir/enable via pigpio) |
+| `stepper_driver.py` | Peristaltic pump (TB6600 step/dir/enable via lgpio) |
 | `pump_flow_control.py` | Flow setpoint ↔ RPM |
 | `compressor_control.py` | Compressor on/off from the plate temperatures |
 | `cooling_power.py` | Cooling power from flow and temperatures |
@@ -93,6 +283,8 @@ The log viewer looks for `*_sensors.csv` in the repo root, in `logs/`, and in a 
 
 ## Run
 
+A new image is steps 1 to 9 at the top of this file. This section is a PC, or a Pi that already opens the app.
+
 1. Clone https://github.com/PatrykPrezyna/spine-cooling-runtime.git
 2. Create a virtual environment. On Windows, use Python from python.org or the Microsoft Store. Miniconda and Anaconda ship a PyQt6 build whose DLLs fail to load, and the window never opens.
 
@@ -101,7 +293,7 @@ The log viewer looks for `*_sensors.csv` in the repo root, in `logs/`, and in a 
    source venv/bin/activate  # Windows: venv\Scripts\activate
    ```
 
-3. Install dependencies. Pi-only packages (`RPi.GPIO`, `pigpio`, Blinka, …) are skipped automatically off the Pi.
+3. Install dependencies. Pi-only packages (`rpi-lgpio`, `lgpio`, Blinka, …) are skipped automatically off the Pi.
 
    ```bash
    pip install -r requirements.txt
@@ -161,93 +353,6 @@ Linux:    sudo fatlabel /dev/sda1 SPINELOGS
 
 Set `logging.usb.enabled: false` in `config.yaml` to leave the stick unused.
 
-## Raspberry Pi setup
-
-1. Install Raspberry Pi OS and connect the Pi to the network.
-   - Use the imager: https://www.raspberrypi.com/software/
-   - Select the current OS (Debian 13, 64-bit, as of this note).
-   - Hostname `spine`. The password is in the team KeePass.
-   - Enable SSH with password authentication, and Raspberry Pi Connect.
-2. Log in with a keyboard and display, or over SSH. Devices also show up at https://connect.raspberrypi.com/devices
-3. Enable SSH, SPI, and I2C with `sudo raspi-config` → Interface Options.
-   - I2C check: `ls /dev/i2c-1`
-   - SPI: `sudo dtparam spi=on`
-   - Second I2C bus on a Pi 4: GPIO 22 SDA / GPIO 23 SCL (header pins 15 / 16). Add 2.2 kΩ–4.7 kΩ pull-ups to 3.3 V, then append this line to `/boot/firmware/config.txt` (or `/boot/config.txt` on older images):
-
-     ```text
-     dtoverlay=i2c6,pins_22_23
-     ```
-
-     After reboot: `ls /dev/i2c-6` and `sudo i2cdetect -y 6` (expect `0x48` for the extra thermistor ADS1115). The original sensors stay on `/dev/i2c-1`.
-   - `sudo reboot`
-4. Install pigpio (the pump step pulses need the daemon). `bash deploy/install-boot.sh` does this itself. To install it before that:
-
-   ```bash
-   sudo apt update
-   sudo apt install -y pigpio python3-pigpio
-   ```
-
-   Raspberry Pi OS Trixie has no `pigpio` package. A source build also does not install `pigpiod.service`, which is why `systemctl` reports that the unit does not exist. Build the daemon, then run `bash deploy/install-boot.sh` — it writes the unit and enables it:
-
-   ```bash
-   sudo apt install -y python3-setuptools python3-full python3-dev make gcc wget
-   wget -O /tmp/pigpio-v79.tar.gz https://github.com/joan2937/pigpio/archive/refs/tags/v79.tar.gz
-   tar -C /tmp -zxf /tmp/pigpio-v79.tar.gz
-   make -C /tmp/pigpio-79 -j"$(nproc)"
-   sudo make -C /tmp/pigpio-79 install
-   sudo ldconfig
-   ```
-
-   Check with `pigs t` after the unit is enabled. pigpio does not run on a Raspberry Pi 5.
-5. Follow [Run](#run) above.
-6. Start the UI at boot, with no one logging in or clicking anything. From the repo, as the touchscreen user:
-
-   ```bash
-   bash deploy/install-boot.sh
-   sudo reboot
-   ```
-
-   That turns on desktop auto-login, starts `pigpiod`, and opens the app when the desktop comes up. Closing the window leaves it closed until the next boot. A shutdown from the UI still halts the Pi. The boot log is `logs/autostart.log`. Stop it with `bash deploy/install-boot.sh --remove`.
-
-Qt on the Pi image also needs:
-
-```bash
-sudo apt-get install libxcb-cursor0 libxcb-xinerama0 libxcb-shape0
-sudo apt-get install libqt6gui6 libqt6core6 qt6-qpa-plugins
-```
-
-Stepper wiring background: https://www.instructables.com/Raspberry-Pi-Python-and-a-TB6600-Stepper-Motor-Dri/
-
-### Reach the screen with no router
-
-Turn the Pi into its own Wi-Fi access point so a laptop or phone can connect and open the desktop with VNC. No internet and no external router. NetworkManager starts a local DHCP server; the Pi is `10.42.0.1`. This needs Raspberry Pi OS Bookworm or newer.
-
-One-time on the Pi. Replace the network name and password (at least 8 characters) and store both in the team KeePass:
-
-```bash
-sudo raspi-config nonint do_vnc 0
-sudo apt update && sudo apt install -y dnsmasq-base
-sudo nmcli device wifi hotspot ifname wlan0 ssid "PiHotspot" password "YourPassword123"
-sudo nmcli connection modify Hotspot connection.autoconnect yes
-```
-
-The last line starts the hotspot whenever the Pi powers on.
-
-From the laptop or phone:
-
-1. Join **PiHotspot**. Leave Wi-Fi on automatic DHCP. The device gets an address in `10.42.0.x`.
-2. Open a VNC client (RealVNC Viewer or TigerVNC) and connect to `10.42.0.1`.
-
-SSH and FileZilla use that same address while you are on the hotspot.
-
-To stop the hotspot and join a normal Wi-Fi network again:
-
-```bash
-sudo nmcli connection down Hotspot
-sudo nmcli connection modify Hotspot connection.autoconnect no
-sudo nmcli device wifi connect "YourHomeWiFi" password "YourWiFiPassword"
-```
-
 ## Troubleshooting temperatures
 
 If the main app shows no temperatures, check the bus without the UI:
@@ -255,10 +360,10 @@ If the main app shows no temperatures, check the bus without the UI:
 ```bash
 python examples/ads1115_thermistors.py      # all 8 ADS1115s, every pin as a thermistor
 python examples/ads1115_thermistors.py 1    # four chips on /dev/i2c-1
-python examples/ads1115_thermistors.py 6    # four chips on /dev/i2c-6
+python examples/ads1115_thermistors.py 3    # four chips on /dev/i2c-3
 ```
 
-Live numbers mean that bus and ADS1115 are fine — compare the names with `config.yaml`. No devices, or only one bus, means the connector, overlay, address, or pull-ups. Check with `ls /dev/i2c-1 /dev/i2c-6` and `sudo i2cdetect -y 1` / `sudo i2cdetect -y 6`.
+Live numbers mean that bus and ADS1115 are fine — compare the names with `config.yaml`. No devices, or only one bus, means the connector, overlay, address, or pull-ups. Check with `ls /dev/i2c-1 /dev/i2c-3` and `sudo i2cdetect -y 1` / `sudo i2cdetect -y 3`.
 
 ## Reach the screen over an Ethernet cable
 

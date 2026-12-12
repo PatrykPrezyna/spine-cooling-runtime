@@ -40,8 +40,8 @@ Labels are the silkscreen on the power hat. Rows run from the top of the photo t
 |-----|--------|
 | 5V | 5 V |
 | GND | Ground |
-| IO23 | I2C6 clock — thermistors 0–7 (0x4B, 0x4A), flow (0x49), animal-study CSF pressure (0x48) |
-| IO22 | I2C6 data — thermistors 0–7 (0x4B, 0x4A), flow (0x49), animal-study CSF pressure (0x48) |
+| IO23 | I2C3 clock (`/dev/i2c-3`) — thermistors 0–7 (0x4B, 0x4A), flow (0x49), animal-study CSF pressure (0x48) |
+| IO22 | I2C3 data (`/dev/i2c-3`) — thermistors 0–7 (0x4B, 0x4A), flow (0x49), animal-study CSF pressure (0x48) |
 | IDSD | Hat ID, unused |
 | IDSC | Hat ID, unused |
 | IO12 | Pump Closed |

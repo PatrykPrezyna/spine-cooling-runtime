@@ -110,7 +110,7 @@ sensors:
       15: Reserve 4
   flow:
     enabled: true
-    i2c_bus: 6
+    i2c_bus: 3
     i2c_address: 73
     analog_input: 0
     shunt_ohm: 220
@@ -142,10 +142,11 @@ sensors:
       3: Catheter Out
       # Channel 4 is CSF pressure. Animal study only; not part of the clinical device.
       4: CSF
-    # CSF (channel 4) is animal-study only. Spare ADS1115 on I2C bus 6, 0x48, P0-P1.
+    # CSF (channel 4) is animal-study only. Spare ADS1115 on I2C bus 3
+    # (GPIO 22/23, dtoverlay=i2c3-pi5,pins_22_23), 0x48, P0-P1.
     channel_configs:
       4:
-        i2c_bus: 6
+        i2c_bus: 3
         i2c_address: 72
         diff_pair: 0
         animal_study_only: true

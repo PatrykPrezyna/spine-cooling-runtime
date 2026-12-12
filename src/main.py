@@ -347,9 +347,9 @@ class CoolingRuntime(QObject):
 
         except Exception as e:
             if not self.simulation:
-                from stepper_driver import PigpioUnavailableError
+                from stepper_driver import GpioUnavailableError
 
-                if isinstance(e, PigpioUnavailableError):
+                if isinstance(e, GpioUnavailableError):
                     error_msg = str(e)
                     print(f"Error: {error_msg}")
                     if self.state_machine:
@@ -371,7 +371,7 @@ class CoolingRuntime(QObject):
     def _initialize_compressor_relay(self) -> None:
         """Configure compressor MOSFET GPIO (active-high: HIGH = on)."""
         if GPIO is None:
-            print("Compressor relay unavailable: RPi.GPIO not installed")
+            print("Compressor relay unavailable: rpi-lgpio is not installed")
             return
         try:
             GPIO.setwarnings(False)
@@ -398,7 +398,7 @@ class CoolingRuntime(QObject):
     def _initialize_ups_remote(self) -> None:
         """Configure the UPS Remote output (active-low: LOW starts UPS shutdown)."""
         if GPIO is None:
-            print("UPS remote unavailable: RPi.GPIO not installed")
+            print("UPS remote unavailable: rpi-lgpio is not installed")
             return
         try:
             GPIO.setwarnings(False)

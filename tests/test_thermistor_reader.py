@@ -200,9 +200,9 @@ class ThermistorHardwareTests(unittest.TestCase):
 
 
 class ExtraBusThermistorTests(unittest.TestCase):
-    def test_channels_8_to_11_use_same_address_on_bus_6(self) -> None:
-        self.assertEqual(chip_key_for_channel(0), (6, 0x4B))
-        self.assertEqual(chip_key_for_channel(4), (6, 0x4A))
+    def test_channel_chips_use_i2c3_for_gpio22_23(self) -> None:
+        self.assertEqual(chip_key_for_channel(0), (3, 0x4B))
+        self.assertEqual(chip_key_for_channel(4), (3, 0x4A))
         self.assertEqual(chip_key_for_channel(8), (1, 0x48))
         self.assertEqual(chip_key_for_channel(11), (1, 0x48))
         self.assertEqual(chip_key_for_channel(12), (1, 0x49))

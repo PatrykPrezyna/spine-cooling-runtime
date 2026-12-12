@@ -55,14 +55,14 @@ class FlowConfigTests(unittest.TestCase):
         self.assertEqual(reader.analog_input, 0)
         self.assertAlmostEqual(reader.shunt_ohm, 220.0)
 
-    def test_config_yaml_flow_sensor_on_bus6_0x49_ain0(self) -> None:
+    def test_config_yaml_flow_sensor_on_i2c3_0x49_ain0(self) -> None:
         import yaml
 
         with (PROJECT_ROOT / "config.yaml").open(encoding="utf-8") as fh:
             config = yaml.safe_load(fh)
         fs = flow_cfg(config)
         self.assertTrue(fs["enabled"])
-        self.assertEqual(int(fs["i2c_bus"]), 6)
+        self.assertEqual(int(fs["i2c_bus"]), 3)
         self.assertEqual(int(fs["i2c_address"]), 0x49)
         self.assertEqual(int(fs["analog_input"]), 0)
         self.assertAlmostEqual(float(fs["shunt_ohm"]), 220.0)
