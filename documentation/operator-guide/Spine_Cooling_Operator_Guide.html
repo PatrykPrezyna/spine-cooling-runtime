@@ -10,7 +10,7 @@
 
 <header>
   <h1>Operator guide</h1>
-  <p>Revision A &nbsp;·&nbsp; 24 August 2026 &nbsp;·&nbsp; Updated 1 December 2026 &nbsp;·&nbsp; Spine Cooling Runtime</p>
+  <p>Revision A &nbsp;·&nbsp; 24 August 2026 &nbsp;·&nbsp; Updated 14 December 2026 &nbsp;·&nbsp; Spine Cooling Runtime</p>
   <nav class="docs">
     <a href="Spine_Cooling_Operator_Guide.html">Operator guide</a>
     <a href="Main_and_Animal_Operator_Guide.html">Main and animal study</a>
@@ -35,6 +35,23 @@
   Watch the <strong>status bar</strong> at the top of the screen for the current <strong>state</strong>
   (Ready, Cooling, Pumping, or Error). START COOLING and STOP COOLING are buttons at the bottom of the
   main screen.
+</p>
+
+<h2>Logs on a USB stick</h2>
+<p>
+  The Pi records the whole session on its own disk. A USB stick can be plugged in from the start.
+  The name on the stick does not matter. Use exFAT or FAT32. Nothing is written to the stick
+  during the test.
+</p>
+<ol>
+  <li>When the test is done, open <strong>Service → Manual Operation</strong>.</li>
+  <li>Press <strong>Save to USB</strong>. The status changes to <strong>Saving…</strong>.</li>
+  <li>Wait until the status says <strong>Unplug now</strong>, then take the stick.</li>
+</ol>
+<p>
+  Do not pull the stick while it says <strong>Saving…</strong>. The full record stays on the Pi.
+  <strong>Pressure log</strong>, on the same row as <strong>Save to USB</strong>, turns the fast pressure
+  file on and off. It stays off until that button is on.
 </p>
 
 <h2>Screens</h2>
@@ -103,13 +120,7 @@
 <figure>
   <p class="shot-title">Service — Manual Operation</p>
   <img src="screenshots/10_service_manual.png" alt="Service Manual Operation tab with compressor and pump controls." />
-  <figcaption>Reached from the gear button on the expert page. Jog or run the pump, set flow, and enable compressor control. Do not use this during a patient session unless instructed.</figcaption>
-</figure>
-
-<figure>
-  <p class="shot-title">Service — Pressure Log</p>
-  <img src="screenshots/11_service_pressure_log.png" alt="Service Pressure Log tab showing logging on." />
-  <figcaption>Controls the dedicated high-rate pressure log for the session.</figcaption>
+  <figcaption>Reached from the gear button on the expert page. Jog or run the pump, set flow, and enable compressor control. <strong>Save to USB</strong> copies the logs onto the stick. <strong>Pressure log</strong> on that same row turns the fast pressure file on. Do not use this during a patient session unless instructed.</figcaption>
 </figure>
 
 <h2>Error handling</h2>
@@ -171,8 +182,8 @@
       <td>USB_NOT_PRESENT</td>
       <td>USB stick not present</td>
       <td><span class="badge warn">WARNING</span></td>
-      <td>USB logging is on and no SPINELOGS stick is inserted.</td>
-      <td>Insert a USB stick labeled SPINELOGS. Wait until Service → Manual Operation shows copying.</td>
+      <td>USB logging is on and no USB stick is inserted.</td>
+      <td>Insert a USB stick (exFAT or FAT32). The name does not matter. On Service → Manual Operation, press Save to USB and wait until it says Unplug now.</td>
     </tr>
     <tr>
       <td>SD_STORAGE_LOW</td>
@@ -186,7 +197,7 @@
       <td>USB stick storage below 1 GB</td>
       <td><span class="badge warn">WARNING</span></td>
       <td>The USB stick has less than 1 GB free.</td>
-      <td>Eject the stick, copy files off, and delete old logs. Reinsert a stick with more than 1 GB free.</td>
+      <td>Press Save to USB, unplug when it says Unplug now, and delete old logs. Reinsert a stick with more than 1 GB free.</td>
     </tr>
     <tr>
       <td>FRIDGE_DEFECT</td>

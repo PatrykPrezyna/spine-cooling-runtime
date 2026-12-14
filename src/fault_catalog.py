@@ -186,8 +186,7 @@ FAULTS: dict[FaultCode, FaultDef] = {
         ),
         (
             "Insert a USB stick (exFAT or FAT32). The volume name does not matter.",
-            "Wait until Service → Manual Operation shows copying.",
-            "Press Save to USB and wait until it says Unplug now.",
+            "On Service → Manual Operation, press Save to USB and wait until it says Unplug now.",
         ),
     ),
     FaultCode.SD_STORAGE_LOW: _fault(

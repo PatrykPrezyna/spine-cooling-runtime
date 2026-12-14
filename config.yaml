@@ -10,7 +10,8 @@ actuators:
     driver: TB6600
     steps_per_revolution: 200
     microstepping: 16
-    default_speed_rpm: 20
+    # 57 RPM is the nearest integer to 50 ml/min (Q = 0.8462 * rpm + 1.86).
+    default_speed_rpm: 57
     pumping_speed_rpm: 50
     pumping_slow_speed_rpm: 10
     max_speed_rpm: 390

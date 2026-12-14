@@ -4057,35 +4057,28 @@ class PressureServiceTab(TemperatureGraphTab):
     def _create_widgets(self):
         super()._create_widgets()
         self._smoothing_row = QWidget()
-        layout = QVBoxLayout(self._smoothing_row)
+        layout = QHBoxLayout(self._smoothing_row)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(3)
 
-        window_row = QHBoxLayout()
-        window_row.setContentsMargins(0, 0, 0, 0)
-        window_row.setSpacing(3)
-        raw_row = QHBoxLayout()
-        raw_row.setContentsMargins(0, 0, 0, 0)
-        raw_row.setSpacing(3)
-
         self._mode_buttons = {}
         specs = (
-            (self.MODE_AVG, "Avg 1s", "1-second running average of pressure", window_row),
-            (self.MODE_MAX, "Max 1s", "Maximum pressure over the last second", window_row),
-            (self.MODE_RAW, "Raw", "Unfiltered pressure samples", raw_row),
+            (self.MODE_AVG, "Avg 1s", "1-second running average of pressure"),
+            (self.MODE_MAX, "Max 1s", "Maximum pressure over the last second"),
+            (self.MODE_RAW, "Raw", "Unfiltered pressure samples"),
         )
-        for mode, label, tooltip, parent_row in specs:
+        for mode, label, tooltip in specs:
             button = QPushButton(label)
             button.setCheckable(True)
             button.setChecked(mode == self.MODE_AVG)
             button.setToolTip(tooltip)
             button.setStyleSheet(_SMOOTHING_TOGGLE_STYLE)
+            button.setSizePolicy(
+                QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
+            )
             button.clicked.connect(lambda _checked=False, m=mode: self._on_smoothing_clicked(m))
             self._mode_buttons[mode] = button
-            parent_row.addWidget(button, 1)
-
-        layout.addLayout(window_row)
-        layout.addLayout(raw_row)
+            layout.addWidget(button, 1)
 
         self._avg_button = self._mode_buttons[self.MODE_AVG]
         self._max_button = self._mode_buttons[self.MODE_MAX]
