@@ -1,8 +1,8 @@
 """Background incremental copy of session CSVs onto a USB stick.
 
 Local ``logs/`` remains the source of truth. This module never writes from
-the 10 Hz / 100 Hz logging threads: a daemon loop finds a volume by label
-(or an explicit mount path) and appends only the new bytes.
+the 10 Hz / 100 Hz logging threads: a daemon loop finds a USB stick
+(any volume name, or an explicit mount path) and appends only the new bytes.
 
 The stick is not written while a test runs. The operator presses Save to
 USB when they want to take the logs away: one copy, then sync, unmount,
@@ -96,50 +96,109 @@ def _linux_mounts() -> list[tuple[Path, Path]]:
     return mounts
 
 
-def _linux_label_device(label: str) -> Optional[Path]:
-    by_label = Path("/dev/disk/by-label") / label
+_VIRTUAL_FSTYPES = frozenset(
+    {
+        "proc",
+        "sysfs",
+        "devtmpfs",
+        "devpts",
+        "tmpfs",
+        "cgroup",
+        "cgroup2",
+        "overlay",
+        "squashfs",
+        "autofs",
+        "bpf",
+        "tracefs",
+        "securityfs",
+        "pstore",
+        "configfs",
+        "fusectl",
+        "mqueue",
+        "debugfs",
+        "rpc_pipefs",
+    }
+)
+_ROOT_MOUNTS = frozenset({"/", "/boot", "/boot/firmware"})
+
+
+def _base_disk(device_name: str) -> str:
+    """Return the whole-disk name for a partition (``sda1`` -> ``sda``)."""
+    if device_name.startswith(("nvme", "mmcblk")):
+        head, sep, tail = device_name.rpartition("p")
+        if sep and tail.isdigit():
+            return head
+    stripped = device_name.rstrip("0123456789")
+    return stripped or device_name
+
+
+def _linux_mount_rows() -> list[tuple[str, str, str]]:
+    """Return ``(device, mountpoint, fstype)`` rows from ``/proc/mounts``."""
+    proc = Path("/proc/mounts")
+    if not proc.exists():
+        return []
     try:
-        if by_label.exists():
-            return by_label.resolve()
+        text = proc.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
-    return None
+        return []
+    rows: list[tuple[str, str, str]] = []
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        rows.append(
+            (
+                _unescape_mount(parts[0]),
+                _unescape_mount(parts[1]),
+                parts[2],
+            )
+        )
+    return rows
 
 
-def _linux_named_mount(label: str) -> Optional[Path]:
-    user = os.environ.get("USER") or os.environ.get("LOGNAME") or "pi"
-    candidates = [
-        Path("/media") / user / label,
-        Path("/media/pi") / label,
-        Path("/media") / label,
-        Path("/mnt") / label,
-        Path("/run/media") / user / label,
-    ]
-    for root in _LINUX_MOUNT_ROOTS:
-        if not root.exists():
+def _root_disks(rows: list[tuple[str, str, str]]) -> set[str]:
+    disks: set[str] = set()
+    for device, mountpoint, _fstype in rows:
+        if mountpoint in _ROOT_MOUNTS:
+            disks.add(_base_disk(Path(device).name))
+    return disks
+
+
+def _block_is_usb(disk: str) -> bool:
+    """True when the block device sits on a USB bus, not the Pi SD card."""
+    sysfs = Path("/sys/class/block") / disk / "device"
+    try:
+        return "/usb" in sysfs.resolve().as_posix()
+    except OSError:
+        return False
+
+
+def _linux_usb_mounts() -> list[Path]:
+    """Mounted USB filesystems, excluding the disk the Pi boots from."""
+    rows = _linux_mount_rows()
+    booted = _root_disks(rows)
+    found: list[Path] = []
+    for device, mountpoint, fstype in rows:
+        if mountpoint in _ROOT_MOUNTS or fstype in _VIRTUAL_FSTYPES:
             continue
-        try:
-            for child in root.iterdir():
-                candidates.append(child / label)
-                if child.name.casefold() == label.casefold():
-                    candidates.append(child)
-        except OSError:
+        if not device.startswith("/dev/"):
             continue
-    seen: set[Path] = set()
-    for path in candidates:
-        try:
-            resolved = path.resolve()
-        except OSError:
+        if not any(
+            mountpoint == str(root) or mountpoint.startswith(str(root) + "/")
+            for root in _LINUX_MOUNT_ROOTS
+        ):
             continue
-        if resolved in seen:
+        disk = _base_disk(Path(device).name)
+        if disk in booted or not _block_is_usb(disk):
             continue
-        seen.add(resolved)
+        path = Path(mountpoint)
         if path.is_dir():
-            return path
-    return None
+            found.append(path)
+    return sorted(found, key=lambda item: str(item))
 
 
-def _windows_labeled_drive(label: str) -> Optional[Path]:
+def _windows_removable_drive() -> Optional[Path]:
+    """First removable drive that has a filesystem. The name is ignored."""
     if sys.platform != "win32":
         return None
     try:
@@ -147,25 +206,31 @@ def _windows_labeled_drive(label: str) -> Optional[Path]:
     except ImportError:
         return None
     kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-    buf = ctypes.create_unicode_buffer(1024)
-    wanted = label.casefold()
-    for code in range(ord("A"), ord("Z") + 1):
+    drive_removable = 2
+    name = ctypes.create_unicode_buffer(256)
+    filesystem = ctypes.create_unicode_buffer(256)
+    for code in range(ord("C"), ord("Z") + 1):
         root = f"{chr(code)}:\\"
         if not os.path.isdir(root):
             continue
         try:
+            kind = int(kernel32.GetDriveTypeW(root))
             ok = kernel32.GetVolumeInformationW(
-                root, buf, 1024, None, None, None, None, 0
+                root, name, 256, None, None, None, filesystem, 256
             )
         except OSError:
             continue
-        if ok and buf.value.casefold() == wanted:
+        if kind == drive_removable and ok and filesystem.value:
             return Path(root)
     return None
 
 
 def find_volume_mount(config: dict[str, Any] | None) -> Optional[Path]:
-    """Return the USB mount root, or None if the stick is not present."""
+    """Return a USB mount root, or None if no stick is present.
+
+    The volume name is not required. ``logging.usb.mount_path`` still wins
+    when it is set. The Pi's own boot disk is never chosen.
+    """
     override = usb_mount_path_override(config)
     if override:
         path = Path(override)
@@ -173,25 +238,14 @@ def find_volume_mount(config: dict[str, Any] | None) -> Optional[Path]:
             return path
         return None
 
-    label = usb_volume_label(config)
-    device = _linux_label_device(label)
-    if device is not None:
-        try:
-            resolved_device = device.resolve()
-        except OSError:
-            resolved_device = device
-        for mount_device, mountpoint in _linux_mounts():
-            try:
-                if mount_device.resolve() == resolved_device:
-                    return mountpoint
-            except OSError:
-                if mount_device == resolved_device:
-                    return mountpoint
-
-    named = _linux_named_mount(label)
-    if named is not None:
-        return named
-    return _windows_labeled_drive(label)
+    mounts = _linux_usb_mounts()
+    if mounts:
+        label = usb_volume_label(config).casefold()
+        for mount in mounts:
+            if mount.name.casefold() == label:
+                return mount
+        return mounts[0]
+    return _windows_removable_drive()
 
 
 def disk_free_bytes(path: Path) -> Optional[int]:
@@ -542,7 +596,7 @@ class UsbLogMirror:
         self._thread = None
 
     def _waiting_message(self) -> str:
-        return f"Insert a stick labeled {self.volume_label}"
+        return "Insert a USB stick"
 
     def _ready_message(self) -> str:
         return "Recording on the Pi. Press Save to USB to take the logs."
@@ -657,7 +711,7 @@ class UsbLogMirror:
                 return
             self._set_status(
                 STATE_WAITING,
-                f"Waiting for USB labeled {self.volume_label}",
+                self._waiting_message(),
                 can_eject=False,
             )
             return

@@ -181,11 +181,11 @@ FAULTS: dict[FaultCode, FaultDef] = {
         Severity.MESSAGE,
         False,
         (
-            "No USB stick labeled SPINELOGS is mounted.",
-            "The stick was unplugged, not formatted with that label, or failed to mount.",
+            "No USB stick is mounted.",
+            "The stick was unplugged or failed to mount.",
         ),
         (
-            "Insert a USB stick labeled SPINELOGS (exFAT or FAT32).",
+            "Insert a USB stick (exFAT or FAT32). The volume name does not matter.",
             "Wait until Service → Manual Operation shows copying.",
             "Press Save to USB and wait until it says Unplug now.",
         ),

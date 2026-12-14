@@ -262,6 +262,13 @@ class UsbLogMirrorTests(unittest.TestCase):
     def test_volume_label_default(self) -> None:
         self.assertEqual(usb_volume_label({}), "SPINELOGS")
 
+    def test_base_disk_strips_the_partition(self) -> None:
+        from usb_log_mirror import _base_disk
+
+        self.assertEqual(_base_disk("sda1"), "sda")
+        self.assertEqual(_base_disk("mmcblk0p2"), "mmcblk0")
+        self.assertEqual(_base_disk("nvme0n1p1"), "nvme0n1")
+
     def test_poll_interval_does_not_mean_a_write_interval(self) -> None:
         self.assertGreater(usb_interval_s({}), 0.0)
 

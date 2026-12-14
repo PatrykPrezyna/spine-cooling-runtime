@@ -164,7 +164,7 @@ class SessionRecorder:
             return
         self._usb_mirror.start()
         print(
-            f"USB stick watch started (label {self._usb_mirror.volume_label}). "
+            "USB stick watch started. Any USB stick is used. "
             "Logs stay on the Pi until Save to USB."
         )
 

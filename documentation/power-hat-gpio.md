@@ -42,18 +42,18 @@ The assignment matches `config.yaml`. This page does not change the pinout.
 
 </table>
 
-Sensors on each address. Every chip is an ADS1115.
+Sensors on each address. Every chip is an ADS1115. The I2C address is set by the ADDR pin: GND is 0x48, V+ (VDD) is 0x49, SDA is 0x4A, and SCL is 0x4B.
 
-| Bus | Address | Sensors |
-|-----|---------|---------|
-| i2c-1 | 0x48 | Animal 1, Animal 2, Animal 3, Animal 4 |
-| i2c-1 | 0x49 | Reserve 1, Reserve 2, Reserve 3, Reserve 4 |
-| i2c-1 | 0x4A | Pump In, Pump Out |
-| i2c-1 | 0x4B | Catheter In pressure, Catheter Out pressure |
-| i2c-3 | 0x48 | P0–P1 Animal Pressure 1, P2–P3 Animal Pressure 2 |
-| i2c-3 | 0x49 | AIN0 flow, AIN1 unused, AIN2 unused, AIN3 unused |
-| i2c-3 | 0x4A | Cartrige In, Coolplate 1, Coolplate 2, Room Temp |
-| i2c-3 | 0x4B | Tip, Cartrige Out, Catheter In, Catheter Out |
+| Bus | Address | ADDR pin | Sensors |
+|-----|---------|----------|---------|
+| i2c-1 | 0x48 | GND | Animal 1, Animal 2, Animal 3, Animal 4 |
+| i2c-1 | 0x49 | V+ | Reserve 1, Reserve 2, Reserve 3, Reserve 4 |
+| i2c-1 | 0x4A | SDA | Pump In, Pump Out |
+| i2c-1 | 0x4B | SCL | Catheter In pressure, Catheter Out pressure |
+| i2c-3 | 0x48 | GND | P0–P1 Animal Pressure 1, P2–P3 Animal Pressure 2 |
+| i2c-3 | 0x49 | V+ | AIN0 flow, AIN1 unused, AIN2 unused, AIN3 unused |
+| i2c-3 | 0x4A | SDA | Cartrige In, Coolplate 1, Coolplate 2, Room Temp |
+| i2c-3 | 0x4B | SCL | Tip, Cartrige Out, Catheter In, Catheter Out |
 
 Levels used by the runtime:
 

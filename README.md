@@ -346,20 +346,19 @@ merged = pd.merge_asof(fast, session, on="timestamp", direction="nearest")
 
 FileZilla, port 22, then `spine-cooling-runtime/logs`. The Pi address is `ifconfig` (or `hostname -I`).
 
-Or plug in a USB stick labeled **SPINELOGS** (exFAT or FAT32) before the run. The Pi records the whole test in `logs/` whether or not the stick is in. The stick is not written during the test.
+Or plug in a USB stick (exFAT or FAT32) before the run. The name on the stick does not matter. The Pi records the whole test in `logs/` whether or not the stick is in. The stick is not written during the test.
 
 When the test is done, open **Service → Manual Operation** and press **Save to USB**. That copies the logs once, syncs, unmounts, and powers the stick off. Wait until the status says **Unplug now**, then take the stick. Pulling it while it says **Saving…** can corrupt the filesystem, and on a worn stick that can stop the controller from showing up again. After that, the stick stays quiet until it is unplugged and inserted again, and Save is pressed again.
 
 A write error stops the copy so a failing stick is not written until it dies. The copy also stops while less than 64 MB is free. Either way the logs are still on the Pi.
 
-Format a stick:
+Format a stick as exFAT. The volume name can be anything.
 
 ```text
-Windows:  format E: /FS:exFAT /V:SPINELOGS
-Linux:    sudo fatlabel /dev/sda1 SPINELOGS
+Windows:  format E: /FS:exFAT
 ```
 
-On Windows, leave off `/Q` so the format scans the media. Check the Linux device with `lsblk` before labeling it.
+On Windows, leave off `/Q` so the format scans the media. Check the drive letter before you run it. Do not format `C:`.
 
 Set `logging.usb.enabled: false` in `config.yaml` to leave the stick unused.
 

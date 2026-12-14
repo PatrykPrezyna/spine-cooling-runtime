@@ -172,7 +172,7 @@ logging:
   status_filename_format: '%Y%m%d_%H%M%S_status_and_errors.csv'
   usb:
     enabled: true
-    volume_label: SPINELOGS
+    # The volume name is not checked. Any mounted USB stick is used.
     destination_subdir: logs
     # How often to look for the stick. The stick is not written on this timer.
     interval_s: 2.0
