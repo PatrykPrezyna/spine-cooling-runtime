@@ -165,11 +165,27 @@ class InjectableThermistorReader:
         self._controller._push_thermistor_overrides_to_inner(self._inner)
 
     def read_temperatures(self) -> Dict[str, float]:
-        values = dict(self._inner.read_temperatures())
+        values, _voltages = self.read_temperature_sample()
+        return values
+
+    def read_temperature_sample(self) -> tuple[Dict[str, float], Dict[str, float]]:
+        """Return temperatures (with overrides) and the ADC volts from the read.
+
+        An injected °C replaces the calculated temperature only. The voltage
+        stays the converter reading from that same sample.
+        """
+        sample = getattr(self._inner, "read_temperature_sample", None)
+        if sample is not None:
+            values, voltages = sample()
+            values = dict(values)
+            voltages = dict(voltages)
+        else:
+            values = dict(self._inner.read_temperatures())
+            voltages = {}
         for label, override in self._controller.thermistor_overrides.items():
             if override is not None:
                 values[label] = float(override)
-        return values
+        return values, voltages
 
 
 class InjectablePressureReader:
@@ -183,11 +199,27 @@ class InjectablePressureReader:
         return getattr(self._inner, name)
 
     def read_pressures(self) -> Dict[str, float]:
-        values = dict(self._inner.read_pressures())
+        values, _voltages = self.read_pressure_sample()
+        return values
+
+    def read_pressure_sample(self) -> tuple[Dict[str, float], Dict[str, float]]:
+        """Return pressures (with overrides) and the ADC volts from the read.
+
+        An injected bar value replaces the calculated pressure only. The
+        voltage stays the converter reading from that same sample.
+        """
+        sample = getattr(self._inner, "read_pressure_sample", None)
+        if sample is not None:
+            values, voltages = sample()
+            values = dict(values)
+            voltages = dict(voltages)
+        else:
+            values = dict(self._inner.read_pressures())
+            voltages = {}
         for label, override in self._controller.pressure_overrides.items():
             if override is not None:
                 values[label] = float(override)
-        return values
+        return values, voltages
 
 
 class SensorInjectionController:

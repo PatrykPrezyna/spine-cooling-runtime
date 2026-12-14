@@ -18,6 +18,7 @@ DEFAULT_PRESSURE_FILENAME_FORMAT = "%Y%m%d_%H%M%S_pressure_100Hz.csv"
 DEFAULT_STATUS_FILENAME_FORMAT = "%Y%m%d_%H%M%S_status_and_errors.csv"
 DEFAULT_USB_VOLUME_LABEL = "SPINELOGS"
 DEFAULT_USB_DEST_SUBDIR = "logs"
+# How often to look for the stick. Nothing is written on this timer.
 DEFAULT_USB_INTERVAL_S = 2.0
 
 
@@ -108,7 +109,7 @@ def _logging_flag(
 
 
 def log_pressure_enabled(config: dict[str, Any] | None) -> bool:
-    """Whether pressure is written to the sensor CSV and the 100 Hz file."""
+    """Whether the sensor CSV includes the one-second pressure summary."""
     return _logging_flag(config, "log_pressure")
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import sys
@@ -9,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -16,14 +18,17 @@ SRC_DIR = PROJECT_ROOT / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from session_log_paths import usb_enabled, usb_volume_label  # noqa: E402
+from session_log_paths import usb_enabled, usb_interval_s, usb_volume_label  # noqa: E402
 from usb_log_mirror import (  # noqa: E402
+    STATE_ERROR,
     STATE_MIRRORING,
+    STATE_READY,
     STATE_SAFE_TO_REMOVE,
     STATE_WAITING,
     UsbLogMirror,
     append_new_bytes,
     find_volume_mount,
+    unmount_volume,
 )
 
 
@@ -47,14 +52,48 @@ class AppendNewBytesTests(unittest.TestCase):
         self.assertEqual(dest.read_bytes(), b"header\nrow1\n")
         self.assertEqual(append_new_bytes(source, dest), 0)
 
-    def test_rewrites_if_destination_is_longer(self) -> None:
+    def test_truncates_stale_tail_instead_of_rewriting(self) -> None:
         source = self.root / "src.csv"
         dest = self.root / "usb" / "src.csv"
         dest.parent.mkdir()
         source.write_bytes(b"abc")
         dest.write_bytes(b"abcdef")
+        self.assertEqual(append_new_bytes(source, dest), 0)
+        self.assertEqual(dest.read_bytes(), b"abc")
+
+    def test_stale_tail_is_truncated_even_with_no_write_budget(self) -> None:
+        source = self.root / "src.csv"
+        dest = self.root / "usb" / "src.csv"
+        dest.parent.mkdir()
+        source.write_bytes(b"abc")
+        dest.write_bytes(b"abcdef")
+        self.assertEqual(append_new_bytes(source, dest, max_bytes=0), 0)
+        self.assertEqual(dest.read_bytes(), b"abc")
+
+    def test_rewrites_when_destination_prefix_differs(self) -> None:
+        source = self.root / "src.csv"
+        dest = self.root / "usb" / "src.csv"
+        dest.parent.mkdir()
+        source.write_bytes(b"abc")
+        dest.write_bytes(b"xyzdef")
         self.assertEqual(append_new_bytes(source, dest), 3)
         self.assertEqual(dest.read_bytes(), b"abc")
+
+    def test_max_bytes_limits_one_pass(self) -> None:
+        source = self.root / "src.csv"
+        dest = self.root / "usb" / "src.csv"
+        source.write_bytes(b"abcdefghij")
+        self.assertEqual(append_new_bytes(source, dest, max_bytes=4), 4)
+        self.assertEqual(dest.read_bytes(), b"abcd")
+        self.assertEqual(append_new_bytes(source, dest, max_bytes=100), 6)
+        self.assertEqual(dest.read_bytes(), b"abcdefghij")
+
+    def test_max_bytes_zero_does_not_create_the_file(self) -> None:
+        source = self.root / "src.csv"
+        dest = self.root / "usb" / "src.csv"
+        source.write_bytes(b"abcdef")
+        self.assertEqual(append_new_bytes(source, dest, max_bytes=0), 0)
+        self.assertFalse(dest.exists())
 
 
 class FindVolumeMountTests(unittest.TestCase):
@@ -115,23 +154,33 @@ class UsbLogMirrorTests(unittest.TestCase):
         self.assertFalse(mirror.is_running)
         self.assertEqual(mirror.status().state, "disabled")
 
-    def test_mirrors_session_csvs_incrementally(self) -> None:
-        (self.source / "20260819_140000_sensors.csv").write_text("h\n", encoding="utf-8")
+    def test_stick_is_not_written_until_save(self) -> None:
+        sensors = self.source / "20260819_140000_sensors.csv"
+        sensors.write_text("h\n", encoding="utf-8")
         self.mirror.start()
-        self._wait_for(lambda: (self.usb / "logs" / "20260819_140000_sensors.csv").exists())
+        self._wait_for(lambda: self.mirror.status().state == STATE_READY)
         dest = self.usb / "logs" / "20260819_140000_sensors.csv"
-        self.assertEqual(dest.read_text(encoding="utf-8"), "h\n")
+        self.assertFalse(dest.exists())
+        self.assertTrue(self.mirror.status().can_eject)
 
-        (self.source / "20260819_140000_sensors.csv").write_text("h\n1\n", encoding="utf-8")
+        sensors.write_text("h\n1\n", encoding="utf-8")
         (self.source / "20260819_140000_status_and_errors.csv").write_text(
             "e\n", encoding="utf-8"
         )
-        self._wait_for(
-            lambda: dest.read_text(encoding="utf-8") == "h\n1\n"
-            and (self.usb / "logs" / "20260819_140000_status_and_errors.csv").exists()
+        time.sleep(0.4)
+        self.assertFalse(dest.exists())
+
+        self.mirror.request_eject()
+        self._wait_for(lambda: self.mirror.status().state == STATE_SAFE_TO_REMOVE)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "h\n1\n")
+        self.assertEqual(
+            (self.usb / "logs" / "20260819_140000_status_and_errors.csv").read_text(
+                encoding="utf-8"
+            ),
+            "e\n",
         )
-        self.assertEqual(self.mirror.status().state, STATE_MIRRORING)
-        self.assertTrue(self.mirror.status().can_eject)
+        self.assertEqual(self.mirror.status().message, "Unplug now")
+        self.assertEqual(self._unmounts, [self.usb])
 
     def test_waiting_when_usb_absent(self) -> None:
         self._mount = None
@@ -177,13 +226,15 @@ class UsbLogMirrorTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertTrue(any("Copying to" in message for _event, message in self._events))
 
-    def test_eject_stops_copy_until_unplug_and_replug(self) -> None:
+    def test_replug_does_not_write_until_save_again(self) -> None:
         (self.source / "a.csv").write_text("one\n", encoding="utf-8")
         self.mirror.start()
+        self._wait_for(lambda: self.mirror.status().state == STATE_READY)
         dest = self.usb / "logs" / "a.csv"
-        self._wait_for(dest.exists)
+        self.assertFalse(dest.exists())
         self.mirror.request_eject()
         self._wait_for(lambda: self.mirror.status().state == STATE_SAFE_TO_REMOVE)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "one\n")
         self.assertEqual(self._unmounts, [self.usb])
 
         (self.source / "a.csv").write_text("one\ntwo\n", encoding="utf-8")
@@ -193,22 +244,63 @@ class UsbLogMirrorTests(unittest.TestCase):
         self._mount = None
         time.sleep(0.4)
         self._mount = self.usb
+        self._wait_for(lambda: self.mirror.status().state == STATE_READY)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "one\n")
+        self.mirror.request_eject()
         self._wait_for(lambda: dest.read_text(encoding="utf-8") == "one\ntwo\n")
+        self._wait_for(lambda: self.mirror.status().state == STATE_SAFE_TO_REMOVE)
 
-    def test_stop_copies_remaining_bytes(self) -> None:
+    def test_stop_does_not_write_the_stick(self) -> None:
         source = self.source / "late.csv"
         source.write_text("abc\n", encoding="utf-8")
         self.mirror.start()
-        self._wait_for(lambda: (self.usb / "logs" / "late.csv").exists())
+        self._wait_for(lambda: self.mirror.status().state == STATE_READY)
         source.write_text("abc\ndef\n", encoding="utf-8")
         self.mirror.stop()
-        self.assertEqual(
-            (self.usb / "logs" / "late.csv").read_text(encoding="utf-8"),
-            "abc\ndef\n",
-        )
+        self.assertFalse((self.usb / "logs").exists())
 
     def test_volume_label_default(self) -> None:
         self.assertEqual(usb_volume_label({}), "SPINELOGS")
+
+    def test_poll_interval_does_not_mean_a_write_interval(self) -> None:
+        self.assertGreater(usb_interval_s({}), 0.0)
+
+    def test_io_error_stops_further_writes_until_unplug(self) -> None:
+        (self.source / "a.csv").write_text("hello\n", encoding="utf-8")
+        calls: list[int] = []
+
+        def boom(source: Path, dest: Path, chunk_size: int = 64 * 1024, max_bytes: int | None = None) -> int:
+            calls.append(1)
+            raise OSError(errno.EIO, "Input/output error")
+
+        with patch("usb_log_mirror.append_new_bytes", side_effect=boom):
+            self.mirror._copy_available(final=False)
+            self.mirror._copy_available(final=False)
+        self.assertEqual(calls, [1])
+        self.assertTrue(self.mirror._writes_paused)
+        self.assertEqual(self.mirror.status().state, STATE_ERROR)
+        self.assertIn("paused", self.mirror.status().message.casefold())
+        self.assertFalse((self.usb / "logs" / "a.csv").exists())
+
+        self._mount = None
+        self.mirror._copy_available(final=False)
+        self.assertFalse(self.mirror._writes_paused)
+        self._mount = self.usb
+        self.mirror._copy_available(final=False)
+        self.assertEqual((self.usb / "logs" / "a.csv").read_text(encoding="utf-8"), "hello\n")
+
+    def test_almost_full_skips_writes_until_space_returns(self) -> None:
+        (self.source / "a.csv").write_text("hello\n", encoding="utf-8")
+        with patch("usb_log_mirror.disk_free_bytes", return_value=1024):
+            self.mirror._copy_available(final=False)
+        self.assertFalse((self.usb / "logs" / "a.csv").exists())
+        self.assertEqual(self.mirror.status().state, STATE_ERROR)
+        self.assertIn("almost full", self.mirror.status().message.casefold())
+        self.assertFalse(self.mirror._writes_paused)
+
+        self.mirror._copy_available(final=False)
+        self.assertEqual((self.usb / "logs" / "a.csv").read_text(encoding="utf-8"), "hello\n")
+        self.assertEqual(self.mirror.status().state, STATE_MIRRORING)
 
     def _wait_for(self, predicate, timeout_s: float = 3.0) -> None:
         deadline = time.monotonic() + timeout_s
@@ -220,6 +312,67 @@ class UsbLogMirrorTests(unittest.TestCase):
                 pass
             time.sleep(0.05)
         self.fail(f"condition not met within {timeout_s}s")
+
+
+class UnmountVolumeTests(unittest.TestCase):
+    def test_does_not_power_off_when_unmount_fails(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(command, **kwargs):
+            calls.append(list(command))
+
+            class Result:
+                returncode = 1
+                stderr = "target is busy"
+                stdout = ""
+
+            return Result()
+
+        mount = Path("/media/pi/SPINELOGS")
+        with (
+            patch("usb_log_mirror.subprocess.run", side_effect=fake_run),
+            patch(
+                "usb_log_mirror._linux_mounts",
+                return_value=[(Path("/dev/sdb1"), mount)],
+            ),
+            patch("usb_log_mirror.sync_mount"),
+            patch("usb_log_mirror.sys.platform", "linux"),
+        ):
+            ok, message = unmount_volume(mount)
+        self.assertFalse(ok)
+        self.assertIn("busy", message)
+        self.assertTrue(any(command[1] == "unmount" for command in calls if command[0] == "udisksctl"))
+        self.assertFalse(any(len(command) > 1 and command[1] == "power-off" for command in calls))
+
+    def test_powers_off_only_after_unmount(self) -> None:
+        calls: list[list[str]] = []
+
+        def fake_run(command, **kwargs):
+            calls.append(list(command))
+
+            class Result:
+                returncode = 0
+                stderr = ""
+                stdout = ""
+
+            return Result()
+
+        mount = Path("/media/pi/SPINELOGS")
+        with (
+            patch("usb_log_mirror.subprocess.run", side_effect=fake_run),
+            patch(
+                "usb_log_mirror._linux_mounts",
+                return_value=[(Path("/dev/sdb1"), mount)],
+            ),
+            patch("usb_log_mirror.sync_mount"),
+            patch("usb_log_mirror.sys.platform", "linux"),
+        ):
+            ok, _message = unmount_volume(mount)
+        self.assertTrue(ok)
+        self.assertEqual(
+            [command[1] if command[0] == "udisksctl" else command[0] for command in calls],
+            ["unmount", "power-off"],
+        )
 
 
 class UsbStatusUiTests(unittest.TestCase):
@@ -238,16 +391,46 @@ class UsbStatusUiTests(unittest.TestCase):
         tab = ServiceTab()
         clicked = []
         tab.on_usb_eject_callback = lambda: clicked.append(True)
-        tab.update_usb_status("waiting", "Waiting for USB labeled SPINELOGS", False)
+        tab.update_usb_status("waiting", "Insert a stick labeled SPINELOGS", False)
         self.assertFalse(tab.usb_eject_button.isEnabled())
-        tab.update_usb_status("mirroring", "Copying to /media/pi/SPINELOGS", True)
+        self.assertEqual(tab.usb_eject_button.text(), "Save to USB")
+        tab.update_usb_status(
+            "ready",
+            "Recording on the Pi. Press Save to USB to take the logs.",
+            True,
+        )
         self.assertTrue(tab.usb_eject_button.isEnabled())
-        self.assertIn("Copying", tab.usb_status_label.text())
+        self.assertIn("Save to USB", tab.usb_status_label.text())
         tab.usb_eject_button.click()
         self.assertEqual(clicked, [True])
-        tab.update_usb_status("safe_to_remove", "USB safe to remove", False)
+        tab.update_usb_status("ejecting", "Saving logs to USB…", False)
         self.assertFalse(tab.usb_eject_button.isEnabled())
-        self.assertEqual(tab.usb_status_label.text(), "USB safe to remove")
+        self.assertEqual(tab.usb_eject_button.text(), "Saving…")
+        tab.update_usb_status("safe_to_remove", "Unplug now", False)
+        self.assertFalse(tab.usb_eject_button.isEnabled())
+
+    def test_pressure_log_button_sits_with_save_and_toggles(self) -> None:
+        from gui import ServiceTab
+
+        tab = ServiceTab()
+        calls = []
+        tab.on_pressure_log_toggle_callback = lambda enabled: calls.append(enabled) or True
+        self.assertFalse(tab.pressure_log_button.isEnabled())
+        self.assertEqual(tab.pressure_log_button.text(), "Pressure log")
+        tab.set_pressure_log_available(True)
+        self.assertTrue(tab.pressure_log_button.isEnabled())
+        tab.pressure_log_button.click()
+        self.assertEqual(calls, [True])
+        self.assertEqual(tab.pressure_log_button.text(), "Logging pressure")
+        tab.pressure_log_button.click()
+        self.assertEqual(calls, [True, False])
+        self.assertEqual(tab.pressure_log_button.text(), "Pressure log")
+
+        tab.on_pressure_log_toggle_callback = lambda enabled: False
+        tab.pressure_log_button.click()
+        self.assertFalse(tab.pressure_log_button.isChecked())
+        self.assertEqual(tab.pressure_log_button.text(), "Pressure log")
+        self.assertEqual(tab.usb_status_label.text(), "Unplug now")
 
 
 if __name__ == "__main__":

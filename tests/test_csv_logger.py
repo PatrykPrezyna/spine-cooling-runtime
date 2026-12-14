@@ -56,12 +56,19 @@ class CsvPressureLoggingTests(unittest.TestCase):
         self._tmpdir.cleanup()
 
     def test_header_includes_pressure_bar_columns(self) -> None:
-        self.assertIn("cartridge_input_bar", self.logger.header)
-        self.assertIn("cartridge_output_bar", self.logger.header)
-        self.assertIn("pump_input_bar", self.logger.header)
-        self.assertIn("pump_output_bar", self.logger.header)
+        self.assertIn("cartridge_input_bar_mean", self.logger.header)
+        self.assertIn("cartridge_input_bar_max", self.logger.header)
+        self.assertIn("cartridge_input_bar_min", self.logger.header)
+        self.assertEqual(
+            self.logger.header.index("cartridge_input_v_mean"),
+            self.logger.header.index("cartridge_input_bar_min") + 1,
+        )
         # Existing columns still present.
         self.assertIn("csf_c", self.logger.header)
+        self.assertEqual(
+            self.logger.header.index("csf_v"),
+            self.logger.header.index("csf_c") + 1,
+        )
         self.assertIn("compressor_cooling", self.logger.header)
         self.assertIn("flow_sensor_ml_per_min", self.logger.header)
         self.assertEqual(
@@ -86,13 +93,23 @@ class CsvPressureLoggingTests(unittest.TestCase):
             peristaltic_pump_set_speed_rpm=60,
             set_temperature_c=33.0,
             compressor_cooling=1,
-            pressures={
-                "Cartridge Input": -11.5,
-                "Cartridge Output": 75.0,
-                "Pump Input": 12.345,
-                "Pump Output": float("nan"),
-            },
             flow_sensor_ml_per_min=37.5,
+            temperature_voltages={"CSF": 1.234567, "Heat Ex": float("nan")},
+            pressure_stats={
+                "Cartridge Input": {"mean": -11.5, "max": -10.0, "min": -12.0},
+                "Cartridge Output": {"mean": 75.0, "max": 76.0, "min": 74.0},
+                "Pump Input": {"mean": 12.345, "max": 13.0, "min": 12.0},
+                "Pump Output": {
+                    "mean": float("nan"),
+                    "max": float("nan"),
+                    "min": float("nan"),
+                },
+            },
+            pressure_voltage_stats={
+                "Cartridge Input": {"mean": -0.014858, "max": -0.01, "min": -0.02},
+                "Cartridge Output": {"mean": 0.0969, "max": 0.1, "min": 0.09},
+                "Pump Input": {"mean": 0.0, "max": 0.001, "min": -0.001},
+            },
         )
         self.logger.stop_logging()
 
@@ -103,11 +120,18 @@ class CsvPressureLoggingTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)  # header + one sample
         header, row = rows[0], rows[1]
         by_name = dict(zip(header, row))
-        self.assertEqual(by_name["cartridge_input_bar"], "-11.50")
-        self.assertEqual(by_name["cartridge_output_bar"], "75.00")
-        self.assertEqual(by_name["pump_input_bar"], "12.35")
-        self.assertEqual(by_name["pump_output_bar"], "")  # nan → blank
+        self.assertEqual(by_name["cartridge_input_bar_mean"], "-11.50")
+        self.assertEqual(by_name["cartridge_input_bar_max"], "-10.00")
+        self.assertEqual(by_name["cartridge_input_bar_min"], "-12.00")
+        self.assertEqual(by_name["cartridge_output_bar_mean"], "75.00")
+        self.assertEqual(by_name["pump_input_bar_mean"], "12.35")
+        self.assertEqual(by_name["pump_output_bar_mean"], "")  # nan → blank
+        self.assertEqual(by_name["cartridge_input_v_mean"], "-0.014858")
+        self.assertEqual(by_name["cartridge_input_v_max"], "-0.010000")
+        self.assertEqual(by_name["cartridge_input_v_min"], "-0.020000")
         self.assertEqual(by_name["csf_c"], "37.000")
+        self.assertEqual(by_name["csf_v"], "1.234567")
+        self.assertEqual(by_name["heat_ex_v"], "")  # nan → blank
         self.assertEqual(by_name["flow_sensor_ml_per_min"], "37.50")
 
     def test_ten_hz_burst_writes_expected_row_count(self) -> None:
@@ -123,11 +147,13 @@ class CsvPressureLoggingTests(unittest.TestCase):
                 peristaltic_pump_set_speed_rpm=30,
                 set_temperature_c=33.0,
                 compressor_cooling=0,
-                pressures={
-                    "Cartridge Input": 10.0 + i,
-                    "Cartridge Output": 11.0 + i,
-                    "Pump Input": 12.0 + i,
-                    "Pump Output": 13.0 + i,
+                pressure_stats={
+                    "Cartridge Input": {
+                        "mean": 10.0 + i,
+                        "max": 10.5 + i,
+                        "min": 9.5 + i,
+                    },
+                    "Pump Output": {"mean": 13.0 + i, "max": 13.0 + i, "min": 13.0 + i},
                 },
             )
             time.sleep(interval_s)
@@ -144,8 +170,9 @@ class CsvPressureLoggingTests(unittest.TestCase):
 
         header = rows[0]
         last = dict(zip(header, rows[-1]))
-        self.assertEqual(last["cartridge_input_bar"], "14.00")
-        self.assertEqual(last["pump_output_bar"], "17.00")
+        self.assertEqual(last["cartridge_input_bar_mean"], "14.00")
+        self.assertEqual(last["cartridge_input_bar_max"], "14.50")
+        self.assertEqual(last["pump_output_bar_mean"], "17.00")
 
     def test_log_without_pressures_still_writes_temp_row(self) -> None:
         self.assertTrue(self.logger.start_logging())
@@ -163,7 +190,10 @@ class CsvPressureLoggingTests(unittest.TestCase):
             rows = list(csv.reader(fh))
         by_name = dict(zip(rows[0], rows[1]))
         self.assertEqual(by_name["csf_c"], "36.500")
-        self.assertEqual(by_name["cartridge_input_bar"], "")
+        self.assertEqual(by_name["csf_v"], "")
+        self.assertEqual(by_name["cartridge_input_bar_mean"], "")
+        self.assertEqual(by_name["cartridge_input_bar_max"], "")
+        self.assertEqual(by_name["cartridge_input_v_mean"], "")
 
 
 class CsvOptionalColumnTests(unittest.TestCase):
@@ -197,28 +227,35 @@ class CsvOptionalColumnTests(unittest.TestCase):
 
     def test_log_pressure_false_omits_pressure_columns(self) -> None:
         logger = CSVLogger(self._config(log_pressure=False))
-        self.assertNotIn("pump_in_bar", logger.header)
-        self.assertNotIn("pump_out_bar", logger.header)
+        self.assertNotIn("pump_in_bar_mean", logger.header)
+        self.assertNotIn("pump_in_v_mean", logger.header)
+        self.assertNotIn("pump_out_bar_mean", logger.header)
         self.assertIn("tip_c", logger.header)
+        self.assertIn("tip_v", logger.header)
         self.assertTrue(logger.start_logging())
         logger.log(
             sensor_states={},
             temperatures={"Tip": 36.5, "Reserve 1": 25.0},
-            pressures={"Pump In": 1.5, "Pump Out": 2.0},
+            pressure_stats={
+                "Pump In": {"mean": 1.5, "max": 1.6, "min": 1.4},
+                "Pump Out": {"mean": 2.0, "max": 2.1, "min": 1.9},
+            },
         )
         logger.stop_logging()
         path = Path(logger.get_log_file_path())
         with path.open(newline="", encoding="utf-8") as fh:
             header = next(csv.reader(fh))
-        self.assertFalse(any(column.endswith("_bar") for column in header))
+        self.assertFalse(any(column.endswith("_bar_mean") for column in header))
 
     def test_log_reserve_temperatures_false_omits_reserve_columns(self) -> None:
         logger = CSVLogger(self._config(log_reserve_temperatures=False))
         self.assertIn("tip_c", logger.header)
+        self.assertIn("tip_v", logger.header)
         self.assertIn("animal_1_c", logger.header)
         self.assertNotIn("reserve_1_c", logger.header)
+        self.assertNotIn("reserve_1_v", logger.header)
         self.assertNotIn("reserve_2_c", logger.header)
-        self.assertIn("pump_in_bar", logger.header)
+        self.assertIn("pump_in_bar_mean", logger.header)
         self.assertTrue(logger.start_logging())
         logger.log(
             sensor_states={},

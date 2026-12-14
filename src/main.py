@@ -100,7 +100,9 @@ class _BackgroundIOWorker(QObject):
         sensor_states: dict = {}
         temperatures: dict = {}
         thermistor_temperatures: dict = {}
+        temperature_voltages: dict = {}
         pressures: dict = {}
+        pressure_voltages: dict = {}
         flow_ml_per_min: Optional[float] = None
         error_message: Optional[str] = None
         try:
@@ -120,10 +122,24 @@ class _BackgroundIOWorker(QObject):
                         stepper_motor_running,
                         logged_stepper_speed_rpm,
                     )
-                thermistor_temperatures = self._thermistor_reader.read_temperatures()
+                read_temperatures = getattr(
+                    self._thermistor_reader, "read_temperature_sample", None
+                )
+                if read_temperatures is not None:
+                    thermistor_temperatures, temperature_voltages = read_temperatures()
+                else:
+                    thermistor_temperatures = (
+                        self._thermistor_reader.read_temperatures()
+                    )
             temperatures = select_temperatures(thermistor_temperatures, self._config)
             if self._pressure_reader is not None:
-                pressures = self._pressure_reader.read_pressures()
+                read_pressures = getattr(
+                    self._pressure_reader, "read_pressure_sample", None
+                )
+                if read_pressures is not None:
+                    pressures, pressure_voltages = read_pressures()
+                else:
+                    pressures = self._pressure_reader.read_pressures()
             if self._flow_reader is not None and getattr(
                 self._flow_reader, "is_initialized", False
             ):
@@ -137,6 +153,8 @@ class _BackgroundIOWorker(QObject):
                     compressor_cooling=int(compressor_cooling),
                     pressures=pressures,
                     flow_sensor_ml_per_min=flow_ml_per_min,
+                    temperature_voltages=temperature_voltages,
+                    pressure_voltages=pressure_voltages,
                 )
         except Exception as exc:
             error_message = f"Error during update: {exc}"
@@ -335,7 +353,7 @@ class CoolingRuntime(QObject):
                 self.state_machine.handle_init_complete(False, error_msg)
                 return False
 
-            self.recorder.start_pressure_capture(
+            self.recorder.start_pressure_sampling(
                 self.pressure_reader,
                 self._logged_pump_set_speed_rpm,
             )
@@ -537,6 +555,12 @@ class CoolingRuntime(QObject):
             return
         self.recorder.request_usb_eject()
         self._refresh_usb_ui()
+
+    def on_pressure_log_toggle(self, enabled: bool) -> bool:
+        """Open or close the 100 Hz pressure file. False leaves the button off."""
+        if self.recorder is None:
+            return False
+        return self.recorder.set_fast_pressure_log(bool(enabled))
 
     # ------------------------------------------------------------------
     # Background IO worker plumbing
@@ -1358,6 +1382,10 @@ class CoolingRuntime(QObject):
         ui.on_compressor_thresholds_change_callback = self.on_compressor_thresholds_changed
         ui.main_graph_widget.on_temperature_change_callback = self.on_set_temperature_changed
         ui.on_usb_eject_callback = self.on_usb_eject
+        ui.on_pressure_log_toggle_callback = self.on_pressure_log_toggle
+        ui.service_tab.set_pressure_log_available(
+            self.recorder is not None and self.recorder.pressure_sampling_active
+        )
         ui.on_battery_minutes_change_callback = self.on_battery_runtime_minutes_changed
         ui.on_animal_note_callback = self.on_animal_note
         ui.service_tab.pump_start_allowed_callback = self.pump_start_allowed

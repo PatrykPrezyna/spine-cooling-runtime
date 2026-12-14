@@ -135,20 +135,28 @@ sensors:
     - 2
     - 3
     - 4
+    - 5
     labels:
       0: Pump In
       1: Pump Out
       2: Catheter In
       3: Catheter Out
-      # Channel 4 is CSF pressure. Animal study only; not part of the clinical device.
-      4: CSF
-    # CSF (channel 4) is animal-study only. Spare ADS1115 on I2C bus 3
-    # (GPIO 22/23, dtoverlay=i2c3-pi5,pins_22_23), 0x48, P0-P1.
+      # Channels 4 and 5 are animal-study only; not part of the clinical device.
+      4: Animal Pressure 1
+      5: Animal Pressure 2
+    # Animal-study only. Spare ADS1115 on I2C bus 3
+    # (GPIO 22/23, dtoverlay=i2c3-pi5,pins_22_23), 0x48.
+    # Channel 4 is P0-P1. Channel 5 is P2-P3.
     channel_configs:
       4:
         i2c_bus: 3
         i2c_address: 72
         diff_pair: 0
+        animal_study_only: true
+      5:
+        i2c_bus: 3
+        i2c_address: 72
+        diff_pair: 1
         animal_study_only: true
     calibration:
       mv_lo: -14.858
@@ -166,6 +174,7 @@ logging:
     enabled: true
     volume_label: SPINELOGS
     destination_subdir: logs
+    # How often to look for the stick. The stick is not written on this timer.
     interval_s: 2.0
     mount_path: ''
 alarms:
@@ -217,7 +226,8 @@ simulation:
     Pump Out: 2.07
     Catheter In: 1.38
     Catheter Out: 1.03
-    CSF: 0.02
+    Animal Pressure 1: 0.02
+    Animal Pressure 2: 0.04
   thermistors:
     Tip: 36.5
     Cartrige Out: 22.0

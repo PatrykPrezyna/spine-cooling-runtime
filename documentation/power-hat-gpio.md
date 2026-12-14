@@ -1,68 +1,59 @@
 # Power hat GPIO
 
-Labels are the silkscreen on the power hat. Rows run from the top of the photo to the bottom, and each row is left to right. The assignment matches `config.yaml`. This page does not change the pinout.
+Rows run from the top of the photo to the bottom, and each row is left to right. 
+The assignment matches `config.yaml`. This page does not change the pinout.
 
 ![Power hat screw terminals](power-hat.jpg)
 
-**Top row**
+<table align="center" border="1"
+       style="border-collapse: collapse; border: 1px solid black; text-align: center;">
 
-| Hat | Signal |
-|-----|--------|
-| 3V3 | 3.3 V |
-| GND | Ground |
-| IO17 | Level Critical |
-| IO18 | Leak Sensor |
-| MOSI | SPI, unused |
-| MISO | SPI, unused |
-| SCLK | SPI, unused |
-| CE0 | SPI, unused |
-| CE1 | SPI, unused |
-| GND | Ground |
+<tr bgcolor="#e6e6e6" align="center">
+  <th rowspan="2" align="center" valign="middle">Top</th>
+  <th>3V3</th><th>GND</th><th>IO17</th><th>IO18</th><th>MOSI</th><th>MISO</th><th>SCLK</th><th>CE0</th><th>CE1</th><th>GND</th>
+</tr>
+<tr bgcolor="#e6e6e6" align="center">
+  <td>3.3 V</td><td>GND</td><td>(DI)<br>Level Critical</td><td>(DI)<br>Leak Sensor</td><td>unused</td><td>unused</td><td>unused</td><td>unused</td><td>unused</td><td>GND</td>
+</tr>
 
-**Second row**
+<tr bgcolor="#ffffff" align="center">
+  <th rowspan="2" align="center" valign="middle">Second</th>
+  <th>3V3</th><th>GND</th><th>TXD</th><th>RXD</th><th>IO24</th><th>IO25</th><th>IO5</th><th>IO6</th><th>IO16</th><th>GND</th>
+</tr>
+<tr bgcolor="#ffffff" align="center">
+  <td>3.3 V</td><td>GND</td><td>unused</td><td>unused</td><td>(Pump)<br>ENA</td><td>(Pump)<br>DIR</td><td>(Pump)<br>PUL</td><td>(DO)<br>Acoustic Signal</td><td>(DI)<br>Cartridge In Place</td><td>GND</td>
+</tr>
 
-| Hat | Signal |
-|-----|--------|
-| 3V3 | 3.3 V |
-| GND | Ground |
-| TXD | Unused |
-| RXD | Unused |
-| IO24 | Pump ENA |
-| IO25 | Pump DIR |
-| IO5 | Pump PUL |
-| IO6 | Acoustic signal |
-| IO16 | Cartridge In Place |
-| GND | Ground |
+<tr bgcolor="#e6e6e6" align="center">
+  <th rowspan="2" align="center" valign="middle">Third</th>
+  <th>5V</th><th>GND</th><th>IO23</th><th>IO22</th><th>IDSD</th><th>IDSC</th><th>IO12</th><th>IO20</th><th>IO19</th><th>GND</th>
+</tr>
+<tr bgcolor="#e6e6e6" align="center">
+  <td>5 V</td><td>GND</td><td>(I2C)<br>SCL<br>i2c-3</td><td>(I2C)<br>SDA<br>i2c-3</td><td>unused</td><td>unused</td><td>(DI)<br>Pump Closed</td><td>(DI)<br>Level Low</td><td>(DO)<br>Compressor</td><td>GND</td>
+</tr>
 
-**Third row**
+<tr bgcolor="#ffffff" align="center">
+  <th rowspan="2" align="center" valign="middle">Bottom</th>
+  <th>5V</th><th>GND</th><th>SDA</th><th>SCL</th><th>IO4</th><th>IO27</th><th>IO21</th><th>IO13</th><th>IO26</th><th>GND</th>
+</tr>
+<tr bgcolor="#ffffff" align="center">
+  <td>5 V</td><td>GND</td><td>(I2C)<br>SDA<br>i2c-1</td><td>(I2C)<br>SCL<br>i2c-1</td><td>(DO)<br>UPS Shutdown</td><td>(DI)<br>Ready</td><td>(DI)<br>Battery Mode</td><td>(DI)<br>Alarm</td><td>(DI)<br>DC OK</td><td>GND</td>
+</tr>
 
-| Hat | Signal |
-|-----|--------|
-| 5V | 5 V |
-| GND | Ground |
-| IO23 | I2C3 clock (`/dev/i2c-3`) — thermistors 0–7 (0x4B, 0x4A), flow (0x49), animal-study CSF pressure (0x48) |
-| IO22 | I2C3 data (`/dev/i2c-3`) — thermistors 0–7 (0x4B, 0x4A), flow (0x49), animal-study CSF pressure (0x48) |
-| IDSD | Hat ID, unused |
-| IDSC | Hat ID, unused |
-| IO12 | Pump Closed |
-| IO20 | Level Low |
-| IO19 | Compressor |
-| GND | Ground |
+</table>
 
-**Bottom row**
+Sensors on each address. Every chip is an ADS1115.
 
-| Hat | Signal |
-|-----|--------|
-| 5V | 5 V |
-| GND | Ground |
-| SDA | I2C1 data — animal thermistors 0x48, reserve thermistors 0x49, pump pressure 0x4A, catheter pressure 0x4B |
-| SCL | I2C1 clock — animal thermistors 0x48, reserve thermistors 0x49, pump pressure 0x4A, catheter pressure 0x4B |
-| IO4 | UPS shutdown output |
-| IO27 | Ready |
-| IO21 | Battery Mode |
-| IO13 | Alarm |
-| IO26 | DC OK |
-| GND | Ground |
+| Bus | Address | Sensors |
+|-----|---------|---------|
+| i2c-1 | 0x48 | Animal 1, Animal 2, Animal 3, Animal 4 |
+| i2c-1 | 0x49 | Reserve 1, Reserve 2, Reserve 3, Reserve 4 |
+| i2c-1 | 0x4A | Pump In, Pump Out |
+| i2c-1 | 0x4B | Catheter In pressure, Catheter Out pressure |
+| i2c-3 | 0x48 | P0–P1 Animal Pressure 1, P2–P3 Animal Pressure 2 |
+| i2c-3 | 0x49 | AIN0 flow, AIN1 unused, AIN2 unused, AIN3 unused |
+| i2c-3 | 0x4A | Cartrige In, Coolplate 1, Coolplate 2, Room Temp |
+| i2c-3 | 0x4B | Tip, Cartrige Out, Catheter In, Catheter Out |
 
 Levels used by the runtime:
 

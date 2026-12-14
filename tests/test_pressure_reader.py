@@ -127,7 +127,7 @@ class ConfigCalibrationTests(unittest.TestCase):
         self.assertAlmostEqual(float(cal["bar_hi"]), BAR_HI, places=6)
 
         labels_map = pressure_cfg(config)["labels"]
-        labels = [labels_map[i] for i in range(5)]
+        labels = [labels_map[i] for i in range(6)]
         self.assertEqual(
             labels,
             [
@@ -135,22 +135,34 @@ class ConfigCalibrationTests(unittest.TestCase):
                 "Pump Out",
                 "Catheter In",
                 "Catheter Out",
-                "CSF",
+                "Animal Pressure 1",
+                "Animal Pressure 2",
             ],
         )
-        self.assertEqual(list(pressure_cfg(config)["channels"]), [0, 1, 2, 3, 4])
+        self.assertEqual(list(pressure_cfg(config)["channels"]), [0, 1, 2, 3, 4, 5])
         self.assertEqual(pressure_cfg(config)["i2c_addresses"], [0x4A, 0x4B])
-        csf_cfg = pressure_cfg(config)["channel_configs"][ANIMAL_STUDY_CSF_CHANNEL]
-        self.assertTrue(csf_cfg["animal_study_only"])
-        self.assertEqual(int(csf_cfg["i2c_bus"]), 3)
-        self.assertEqual(int(csf_cfg["i2c_address"]), 0x48)
+        channel_configs = pressure_cfg(config)["channel_configs"]
+        for channel, pair in ((4, 0), (5, 1)):
+            cfg = channel_configs[channel]
+            self.assertTrue(cfg["animal_study_only"])
+            self.assertEqual(int(cfg["i2c_bus"]), 3)
+            self.assertEqual(int(cfg["i2c_address"]), 0x48)
+            self.assertEqual(int(cfg["diff_pair"]), pair)
         endpoints = channel_endpoints(pressure_cfg(config))
         self.assertEqual(endpoints[0], (1, 0x4A, 0))
         self.assertEqual(endpoints[2], (1, 0x4B, 0))
         self.assertEqual(endpoints[ANIMAL_STUDY_CSF_CHANNEL], (3, 0x48, 0))
+        self.assertEqual(endpoints[5], (3, 0x48, 1))
         self.assertEqual(
             pressure_labels_from_config(config),
-            ["Pump In", "Pump Out", "Catheter In", "Catheter Out", "CSF"],
+            [
+                "Pump In",
+                "Pump Out",
+                "Catheter In",
+                "Catheter Out",
+                "Animal Pressure 1",
+                "Animal Pressure 2",
+            ],
         )
 
 
@@ -166,8 +178,11 @@ class ReaderMeasuringChainTests(unittest.TestCase):
             }
         )
 
-        pressures = reader.read_pressures()
+        pressures, voltages = reader.read_pressure_sample()
         self.assertAlmostEqual(pressures["Cartridge Input"], BAR_LO, places=5)
+        self.assertAlmostEqual(voltages["Cartridge Input"], MV_LO / 1000.0, places=6)
+        self.assertAlmostEqual(voltages["Cartridge Output"], MV_HI / 1000.0, places=6)
+        self.assertAlmostEqual(voltages["Pump Input"], 0.0, places=6)
         self.assertAlmostEqual(pressures["Cartridge Output"], BAR_HI, places=5)
         expected_zero = mv_to_bar(0.0)
         self.assertAlmostEqual(pressures["Pump Input"], expected_zero, places=5)
@@ -230,18 +245,19 @@ class ReaderMeasuringChainTests(unittest.TestCase):
         self.assertNotIn("Also Labels", pressures)
 
     def test_csf_channel_is_animal_study_only(self) -> None:
-        """Channel 4 is the animal-study CSF sensor, on its own chip."""
+        """Channels 4 and 5 are the animal-study sensors, on the spare chip."""
         config = {
             "pressure_sensors": {
                 "enabled": True,
                 "i2c_addresses": [0x4A, 0x4B],
-                "channels": [0, 1, 2, 3, 4],
+                "channels": [0, 1, 2, 3, 4, 5],
                 "labels": {
                     0: "Pump In",
                     1: "Pump Out",
                     2: "Catheter In",
                     3: "Catheter Out",
-                    4: "CSF",
+                    4: "Animal Pressure 1",
+                    5: "Animal Pressure 2",
                 },
             }
         }
@@ -250,14 +266,16 @@ class ReaderMeasuringChainTests(unittest.TestCase):
             reader.channel_endpoints[ANIMAL_STUDY_CSF_CHANNEL],
             (3, 0x48, 0),
         )
-        self.assertEqual(reader.animal_study_only_channels, {ANIMAL_STUDY_CSF_CHANNEL})
+        self.assertEqual(reader.channel_endpoints[5], (3, 0x48, 1))
+        self.assertEqual(reader.animal_study_only_channels, {4, 5})
         self.assertNotIn(0, reader.animal_study_only_channels)
 
-        reader._analog_inputs = {4: _fake_analog(0.0)}
+        reader._analog_inputs = {4: _fake_analog(0.0), 5: _fake_analog(0.05)}
         reader.is_initialized = True
         pressures = reader.read_pressures()
-        self.assertEqual(set(pressures), {"CSF"})
-        self.assertAlmostEqual(pressures["CSF"], mv_to_bar(0.0), places=5)
+        self.assertEqual(set(pressures), {"Animal Pressure 1", "Animal Pressure 2"})
+        self.assertAlmostEqual(pressures["Animal Pressure 1"], mv_to_bar(0.0), places=5)
+        self.assertAlmostEqual(pressures["Animal Pressure 2"], mv_to_bar(50.0), places=5)
 
     def test_display_roundtrip_two_decimals(self) -> None:
         """Values the UI will show must match conversion to 2 decimal places."""
@@ -394,7 +412,7 @@ class UiPressureFormatTests(unittest.TestCase):
         # Peak at 1.4 has aged out of the 1 s window ending at 2.5.
         self.assertAlmostEqual(latest["Pump Out"], 12.0, places=4)
 
-    def test_pressure_tab_shows_csf_with_the_other_sensors(self) -> None:
+    def test_pressure_tab_shows_animal_pressure_with_the_other_sensors(self) -> None:
         from gui import PressureServiceTab
 
         tab = PressureServiceTab(
@@ -403,12 +421,20 @@ class UiPressureFormatTests(unittest.TestCase):
                 "Pump Out",
                 "Catheter In",
                 "Catheter Out",
-                "CSF",
+                "Animal Pressure 1",
+                "Animal Pressure 2",
             ]
         )
-        tab.update_pressures({"CSF": 0.02, "Pump In": 1.72})
+        tab.update_pressures(
+            {"Animal Pressure 1": 0.02, "Animal Pressure 2": 0.04, "Pump In": 1.72}
+        )
         tab.push_latest_sample()
-        self.assertEqual(tab.checkboxes["CSF"].text(), "CSF  0.02 bar")
+        self.assertEqual(
+            tab.checkboxes["Animal Pressure 1"].text(), "Animal Pressure 1  0.02 bar"
+        )
+        self.assertEqual(
+            tab.checkboxes["Animal Pressure 2"].text(), "Animal Pressure 2  0.04 bar"
+        )
         self.assertEqual(tab.checkboxes["Pump In"].text(), "Pump In  1.72 bar")
 
 

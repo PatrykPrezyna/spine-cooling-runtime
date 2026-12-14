@@ -14,7 +14,7 @@ by the two sub-pages.
 - Service: acts on the hardware — Manual Operation (`ServiceTab`).
   Only the expert tab row links to it, so it stays one step away from
   the main page.
-- Animal study: temperatures, CSF pressure, and the experiment checklist.
+- Animal study: temperatures, animal pressure, and the experiment checklist.
   Opened from the ANIMAL button in the header. Not part of the clinical device.
 """
 
@@ -38,10 +38,11 @@ from cooling_power import (
     cartridge_cooling_power_w,
     catheter_cooling_power_w,
 )
-from ads1115_pressure_reader import ANIMAL_STUDY_CSF_CHANNEL
+from ads1115_pressure_reader import ANIMAL_STUDY_PRESSURE_CHANNELS
 from animal_study import (
+    ANIMAL_PRESSURE_1,
+    ANIMAL_PRESSURE_2,
     ANIMAL_STUDY_STEPS,
-    PERFUSION_SERIES,
     animal_study_temperature_sources,
 )
 from config_sections import actuator_device, digital_sensor_entries
@@ -1829,6 +1830,7 @@ class ServiceTab(QWidget):
         self.on_stepper_continuous_toggle_callback: Optional[Callable[[bool], None]] = None
         self.on_pid_run_toggle_callback: Optional[Callable[[bool], None]] = None
         self.on_usb_eject_callback: Optional[Callable[[], None]] = None
+        self.on_pressure_log_toggle_callback: Optional[Callable[[bool], object]] = None
         # Host returns False to refuse a new pump run (open pump head).
         self.pump_start_allowed_callback: Optional[Callable[[], bool]] = None
 
@@ -2019,17 +2021,29 @@ class ServiceTab(QWidget):
         self.pid_run_button.clicked.connect(self._on_pid_run_clicked)
         self._apply_pid_run_button_style(False)
 
-        self.usb_group = QGroupBox("USB logging")
+        self.usb_group = QGroupBox("USB stick")
         self.usb_group.setStyleSheet(self._group_box_style("#2563eb", "13px", margin_top=8))
         self.usb_status_label = QLabel("Waiting for USB")
         self.usb_status_label.setStyleSheet(self._LABEL_NEUTRAL_STYLE)
         self.usb_status_label.setWordWrap(True)
-        self.usb_eject_button = QPushButton("Eject")
+        self.usb_eject_button = QPushButton("Save to USB")
         self.usb_eject_button.setMinimumHeight(40)
-        self.usb_eject_button.setMaximumWidth(140)
+        self.usb_eject_button.setMaximumWidth(170)
         self.usb_eject_button.setEnabled(False)
         self.usb_eject_button.clicked.connect(self._on_usb_eject_clicked)
         self._apply_usb_eject_button_style(enabled=False)
+
+        self.pressure_log_button = QPushButton("Pressure log")
+        self.pressure_log_button.setCheckable(True)
+        self.pressure_log_button.setMinimumHeight(40)
+        self.pressure_log_button.setMaximumWidth(170)
+        self.pressure_log_button.setEnabled(False)
+        self.pressure_log_button.setToolTip(
+            "Save every pressure sample at 100 Hz. "
+            "The sensor log still records one-second mean, max, and min."
+        )
+        self.pressure_log_button.toggled.connect(self._on_pressure_log_toggled)
+        self._apply_pressure_log_button_style(False)
 
     def _make_temp_control_row(
         self,
@@ -2102,6 +2116,7 @@ class ServiceTab(QWidget):
         usb_layout.setContentsMargins(8, 6, 8, 6)
         usb_layout.setSpacing(8)
         usb_layout.addWidget(self.usb_status_label, 1)
+        usb_layout.addWidget(self.pressure_log_button, 0)
         usb_layout.addWidget(self.usb_eject_button, 0)
         self.usb_group.setLayout(usb_layout)
         main_layout.addWidget(self.usb_group)
@@ -2182,26 +2197,27 @@ class ServiceTab(QWidget):
         message: str = "",
         can_eject: bool = False,
     ) -> None:
-        """Update USB mirror status and eject-button enablement."""
+        """Update USB stick status and the Save to USB button."""
         colors = {
-            "mirroring": "#16a34a",
-            "catching_up": "#0e6a76",
+            "ready": "#2563eb",
+            "mirroring": "#d97706",
+            "catching_up": "#d97706",
             "error": "#dc2626",
             "ejecting": "#d97706",
-            "safe_to_remove": "#2563eb",
+            "safe_to_remove": "#16a34a",
             "waiting": "#6b7280",
             "disabled": "#6b7280",
         }
         color = colors.get(state, "#6b7280")
-        text = message or "USB logging"
+        text = message or "USB stick"
         self.usb_status_label.setText(text)
         self.usb_status_label.setStyleSheet(self._LABEL_STRONG_TEMPLATE.format(color=color))
-        ejecting = state == "ejecting"
-        self.usb_eject_button.setEnabled(bool(can_eject) and not ejecting)
-        self.usb_eject_button.setText("Ejecting…" if ejecting else "Eject")
+        saving = state in ("ejecting", "mirroring", "catching_up")
+        self.usb_eject_button.setEnabled(bool(can_eject) and not saving)
+        self.usb_eject_button.setText("Saving…" if saving else "Save to USB")
         self._apply_usb_eject_button_style(
-            enabled=bool(can_eject) and not ejecting,
-            ejecting=ejecting,
+            enabled=bool(can_eject) and not saving,
+            ejecting=saving,
         )
 
     def _displayed_flow_ml_per_min(self) -> int:
@@ -2493,6 +2509,52 @@ class ServiceTab(QWidget):
     def _on_usb_eject_clicked(self) -> None:
         if self.on_usb_eject_callback:
             self.on_usb_eject_callback()
+
+    def set_pressure_log_available(self, available: bool) -> None:
+        """Enable the 100 Hz pressure-log switch when a reader is sampling."""
+        self.pressure_log_button.setEnabled(bool(available))
+        if not available:
+            self.pressure_log_button.blockSignals(True)
+            self.pressure_log_button.setChecked(False)
+            self.pressure_log_button.blockSignals(False)
+        self._apply_pressure_log_button_style(self.pressure_log_button.isChecked())
+
+    def _on_pressure_log_toggled(self, checked: bool) -> None:
+        callback = self.on_pressure_log_toggle_callback
+        if callback is not None and callback(bool(checked)) is False:
+            self.pressure_log_button.blockSignals(True)
+            self.pressure_log_button.setChecked(not checked)
+            self.pressure_log_button.blockSignals(False)
+        checked = self.pressure_log_button.isChecked()
+        self.pressure_log_button.setText("Logging pressure" if checked else "Pressure log")
+        self._apply_pressure_log_button_style(checked)
+
+    def _apply_pressure_log_button_style(self, active: bool) -> None:
+        if not self.pressure_log_button.isEnabled():
+            bg, hover, border = "#9ca3af", "#9ca3af", "#6b7280"
+        elif active:
+            bg, hover, border = "#16a34a", "#15803d", "#15803d"
+        else:
+            bg, hover, border = "#2563eb", "#1d4ed8", "#1d4ed8"
+        self.pressure_log_button.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {bg};
+                color: white;
+                font-size: 13px;
+                font-weight: 700;
+                border-radius: 8px;
+                padding: 4px 10px;
+                border: 1px solid {border};
+            }}
+            QPushButton:hover {{
+                background-color: {hover};
+            }}
+            QPushButton:disabled {{
+                background-color: #9ca3af;
+                color: white;
+                border: 1px solid #6b7280;
+            }}
+        """)
 
     def _pump_start_allowed(self) -> bool:
         """Ask the host whether a new pump run may start."""
@@ -3925,8 +3987,9 @@ class TemperatureGraphTab(QWidget):
 class PressureServiceTab(TemperatureGraphTab):
     """Pressure and Flow graph: pressure sensors (bar) plus pump flow (ml/min).
 
-    The CSF series is the animal-study pressure sensor. It is not part of
-    the clinical device; it is listed here with the other pressures.
+    Animal Pressure 1 and Animal Pressure 2 are the animal-study sensors.
+    They are not part of the clinical device; they are listed here with the
+    other pressures.
     """
 
     # Short enough to fit the shared control column next to its value + unit.
@@ -3980,9 +4043,9 @@ class PressureServiceTab(TemperatureGraphTab):
             series_formats=series_formats,
             default_unit="bar",
             default_format="{:.2f}",
-            # Names plus a value ("Catheter Out  1.03 bar") do not fit the
+            # Names plus a value ("Animal Pressure 1  0.02 bar") do not fit the
             # shared 150 px graph column, so this page uses a wider one.
-            right_column_width=220,
+            right_column_width=260,
         )
         self.pressure_values = {
             name: float("nan") for name in self.pressure_sensor_names
@@ -4339,7 +4402,7 @@ class AppWindow(QMainWindow):
             self.temperature_sensor_names
         )
         # Channel 4. Animal study only; the clinical device does not use it.
-        self.csf_pressure_label = self._csf_pressure_label_from_config(config)
+        self.animal_pressure_labels = self._animal_pressure_labels_from_config(config)
 
         # Callbacks (set by the host application).
         self.on_start_pumping_callback: Optional[Callable] = None
@@ -4353,6 +4416,7 @@ class AppWindow(QMainWindow):
         self.on_compressor_control_toggle_callback: Optional[Callable[[bool], None]] = None
         self.on_compressor_thresholds_change_callback: Optional[Callable[[float, float], None]] = None
         self.on_usb_eject_callback: Optional[Callable[[], None]] = None
+        self.on_pressure_log_toggle_callback: Optional[Callable[[bool], object]] = None
         self.on_battery_minutes_change_callback: Optional[Callable[[int], None]] = None
         self.on_animal_note_callback: Optional[Callable[[str, str], None]] = None
 
@@ -4394,21 +4458,30 @@ class AppWindow(QMainWindow):
         return pressure_labels_from_config(config)
 
     @staticmethod
-    def _csf_pressure_label_from_config(config: dict) -> str:
-        """Label for the animal-study CSF pressure sensor (channel 4)."""
+    def _animal_pressure_labels_from_config(config: dict) -> list[str]:
+        """Labels for the two animal-study pressure sensors (channels 4 and 5)."""
         from sensor_injection import pressure_channel_labels_from_config
 
         labels = pressure_channel_labels_from_config(config)
-        return labels.get(ANIMAL_STUDY_CSF_CHANNEL, "CSF")
+        fallbacks = {
+            ANIMAL_STUDY_PRESSURE_CHANNELS[0]: ANIMAL_PRESSURE_1,
+            ANIMAL_STUDY_PRESSURE_CHANNELS[1]: ANIMAL_PRESSURE_2,
+        }
+        return [
+            labels.get(channel, fallbacks[channel])
+            for channel in ANIMAL_STUDY_PRESSURE_CHANNELS
+        ]
 
-    def _csf_pressure_bar(self, pressures: Optional[dict]) -> float:
-        if not pressures:
-            return float("nan")
-        raw = pressures.get(self.csf_pressure_label, float("nan"))
-        try:
-            return float(raw)
-        except (TypeError, ValueError):
-            return float("nan")
+    def _animal_pressure_bars(self, pressures: Optional[dict]) -> dict[str, float]:
+        readings = pressures or {}
+        values: dict[str, float] = {}
+        for label in self.animal_pressure_labels:
+            raw = readings.get(label, float("nan"))
+            try:
+                values[label] = float(raw)
+            except (TypeError, ValueError):
+                values[label] = float("nan")
+        return values
 
     
     def _setup_window(self):
@@ -4596,6 +4669,7 @@ class AppWindow(QMainWindow):
         self.service_tab.on_compressor_control_toggle_callback = self._on_service_compressor_control_toggle
         self.service_tab.on_compressor_thresholds_change_callback = self._on_service_compressor_thresholds_change
         self.service_tab.on_usb_eject_callback = self._on_service_usb_eject
+        self.service_tab.on_pressure_log_toggle_callback = self._on_service_pressure_log_toggle
 
         # Status tab (digital inputs; also caches logical temperatures for graphs)
         pressure_sensor_names = self._pressure_sensor_names_from_config(self.config)
@@ -4616,14 +4690,14 @@ class AppWindow(QMainWindow):
         )
         self.power_graph_tab = PowerGraphTab(self.config)
 
-        # Animal study only. Nasal reads Reserve 1. Perfusion has no sensor yet.
+        # Animal study only. Nasal reads Reserve 1. Both animal pressures are plotted.
         self._animal_temp_sources = animal_study_temperature_sources(
             self.temperature_sensor_names,
             catheter_in_label=self.catheter_in_temperature_label,
         )
         animal_temp_names = [display for display, _source in self._animal_temp_sources]
         self.animal_temperature_tab = TemperatureGraphTab(animal_temp_names)
-        animal_pressure_names = [self.csf_pressure_label, PERFUSION_SERIES]
+        animal_pressure_names = list(self.animal_pressure_labels)
         animal_pressure_graph = MultiTemperatureGraphWidget(
             animal_pressure_names,
             y_unit="bar",
@@ -4637,11 +4711,8 @@ class AppWindow(QMainWindow):
             series_formats={name: "{:.2f}" for name in animal_pressure_names},
             default_unit="bar",
             default_format="{:.2f}",
-            right_column_width=180,
+            right_column_width=260,
         )
-        perfusion_box = self.animal_pressure_tab.checkboxes.get(PERFUSION_SERIES)
-        if perfusion_box is not None:
-            perfusion_box.setToolTip("Perfusion pressure. The sensor is not chosen yet.")
         self.animal_experiment_tab = AnimalExperimentTab()
         self.animal_experiment_tab.on_note = self._on_animal_note
 
@@ -4958,6 +5029,11 @@ class AppWindow(QMainWindow):
         if self.on_usb_eject_callback:
             self.on_usb_eject_callback()
 
+    def _on_service_pressure_log_toggle(self, enabled: bool):
+        if self.on_pressure_log_toggle_callback:
+            return self.on_pressure_log_toggle_callback(enabled)
+        return False
+
     def _toggle_window_mode(self) -> None:
         """Toggle between fullscreen and fixed-size windowed mode."""
         if self.isFullScreen():
@@ -5263,13 +5339,7 @@ class AppWindow(QMainWindow):
             for display, source in self._animal_temp_sources
         }
         self.animal_temperature_tab.add_sample(animal_temps)
-        # Perfusion stays empty until its sensor is chosen.
-        self.animal_pressure_tab.add_sample(
-            {
-                self.csf_pressure_label: self._csf_pressure_bar(pressures),
-                PERFUSION_SERIES: float("nan"),
-            }
-        )
+        self.animal_pressure_tab.add_sample(self._animal_pressure_bars(pressures))
 
         # Feed selected logical temps into advanced multi-series graph tab.
         series_values = {"Set Temp": float(self.main_graph_widget.set_temperature)}

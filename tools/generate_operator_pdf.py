@@ -52,7 +52,8 @@ PRESSURES = {
     "Pump Out": 2.16,
     "Catheter In": 1.35,
     "Catheter Out": 0.98,
-    "CSF": 0.02,
+    "Animal Pressure 1": 0.02,
+    "Animal Pressure 2": 0.04,
 }
 SENSORS_OK = {
     "Level Low": True,
@@ -133,7 +134,8 @@ def _seed_graphs(ui: AppWindow) -> None:
                 "Pump Out": 1.93 + 0.28 * frac,
                 "Catheter In": 1.24 + 0.14 * frac,
                 "Catheter Out": 0.90 + 0.10 * frac,
-                "CSF": 0.02,
+                "Animal Pressure 1": 0.02,
+                "Animal Pressure 2": 0.04,
                 "Flow": flow,
             },
         )

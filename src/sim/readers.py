@@ -262,6 +262,13 @@ class SimThermistorReader:
             return {}
         return dict(self._temperatures)
 
+    def read_temperature_sample(self) -> tuple[Dict[str, float], Dict[str, float]]:
+        """Return temperatures and an empty voltage map.
+
+        Simulation has no ADS1115, so the ADC voltage columns stay blank.
+        """
+        return self.read_temperatures(), {}
+
     def get_last_raw_temperatures(self) -> Dict[str, float]:
         return dict(self._temperatures)
 
@@ -332,6 +339,13 @@ class SimPressureReader:
         if not self.is_initialized:
             return {}
         return dict(self._pressures)
+
+    def read_pressure_sample(self) -> tuple[Dict[str, float], Dict[str, float]]:
+        """Return pressures and an empty voltage map.
+
+        Simulation has no ADS1115, so the ADC voltage columns stay blank.
+        """
+        return self.read_pressures(), {}
 
     def set_pressure(self, label: str, value: float) -> None:
         if label in self._pressures:

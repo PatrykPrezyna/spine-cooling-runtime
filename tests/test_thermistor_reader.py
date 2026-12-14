@@ -3,6 +3,7 @@
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -76,6 +77,20 @@ class ThermistorConversionTests(unittest.TestCase):
         # At 25 °C, R = 10 kΩ → V = 2.5 * 10k / 110k.
         v = 2.5 * 10000.0 / 110000.0
         self.assertAlmostEqual(voltage_to_celsius(v), 25.0, places=5)
+
+    def test_sample_returns_adc_voltage_with_temperature(self) -> None:
+        # Channel 1 uses the default R–T table (channel 0 is the tip table).
+        v = 2.5 * 10000.0 / 110000.0
+        reader = ADS1115ThermistorReader(
+            {"thermistor_sensors": {"labels": {1: "Heat Ex"}}}
+        )
+        reader._analog_inputs = {1: SimpleNamespace(voltage=v)}
+        reader.is_initialized = True
+
+        temperatures, voltages = reader.read_temperature_sample()
+        self.assertAlmostEqual(voltages["Heat Ex"], v, places=6)
+        self.assertAlmostEqual(temperatures["Heat Ex"], 25.0, places=5)
+        self.assertAlmostEqual(reader.read_temperatures()["Heat Ex"], 25.0, places=5)
 
     def test_adjacent_interpolation(self) -> None:
         r_24 = 10450.1

@@ -119,7 +119,7 @@ With the hat connected, the first three commands print this. `ls` names both bus
 70: -- -- -- -- -- -- -- --
 ```
 
-Bus 1 is animal thermistors (`48`), reserve thermistors (`49`), and the two pressure chips (`4a`, `4b`). Bus 3 is the animal-study CSF pressure chip (`48`), flow (`49`), and thermistors 0–7 (`4a`, `4b`). A missing `/dev/i2c-3`, or a row of `--` where those four addresses should be, means the connector, the overlay, or the pull-ups. `exit` drops the SSH session so the next login picks up `gpio` and `i2c`. On the Pi keyboard, log out of the desktop and log back in.
+Bus 1 is animal thermistors (`48`), reserve thermistors (`49`), and the two pressure chips (`4a`, `4b`). Bus 3 is the animal-study pressure chip (`48`, Animal Pressure 1 on P0–P1 and Animal Pressure 2 on P2–P3), flow (`49`), and thermistors 0–7 (`4a`, `4b`). A missing `/dev/i2c-3`, or a row of `--` where those four addresses should be, means the connector, the overlay, or the pull-ups. `exit` drops the SSH session so the next login picks up `gpio` and `i2c`. On the Pi keyboard, log out of the desktop and log back in.
 
 ### 7. Install the application
 
@@ -326,11 +326,11 @@ Each run writes three CSVs into `logs/`, all sharing one startup stamp. Twelve t
 
 | File | Rate | Contents |
 |------|------|----------|
-| `logs/<session>_sensors.csv` | `ui.update_interval_ms` (100 ms → 10 Hz) | Temperatures, setpoint, pump, compressor, pressures |
-| `logs/<session>_pressure_100Hz.csv` | `pressure_sensors.capture_rate_hz` (100 Hz) | Pressures and pump setpoint |
+| `logs/<session>_sensors.csv` | `ui.update_interval_ms` (250 ms → 4 Hz) | Temperatures, ADC voltage, setpoint, pump, compressor, and one-second pressure mean/max/min |
+| `logs/<session>_pressure_100Hz.csv` | `pressure_sensors.capture_rate_hz` (100 Hz), only while **Pressure log** is on | Every pressure sample and its ADC voltage |
 | `logs/<session>_status_and_errors.csv` | On each event | State transitions, STOP errors, warnings (including clears) |
 
-High-rate pressure capture starts with the session and runs until shutdown. A later capture in the same session is named `<session>_pressure_100Hz_run02.csv`, `_run03`, and so on.
+The sensor file records each pressure as a one-second mean, max, and min, taken from the fast samples, so a roller pulse does not land on a random point. On **Service → Manual Operation**, **Pressure log** (same row as **Save to USB**) opens the 100 Hz file. It stays off until that button is on. Turning it off and on again writes `<session>_pressure_100Hz_run02.csv`, `_run03`, and so on.
 
 Join the periodic files on the timestamp. The fast file has the pressure detail; the sensor file has the temperatures around it:
 
@@ -346,14 +346,20 @@ merged = pd.merge_asof(fast, session, on="timestamp", direction="nearest")
 
 FileZilla, port 22, then `spine-cooling-runtime/logs`. The Pi address is `ifconfig` (or `hostname -I`).
 
-Or plug in a USB stick labeled **SPINELOGS** (exFAT or FAT32). The runtime keeps writing `logs/` on the Pi and copies new bytes onto the stick every couple of seconds (`USB/logs/<same filenames>`). Use **Service → Manual Operation → Eject** before unplugging. Copying stays paused until the stick is unplugged and inserted again, so a remount after eject does not keep writing.
+Or plug in a USB stick labeled **SPINELOGS** (exFAT or FAT32) before the run. The Pi records the whole test in `logs/` whether or not the stick is in. The stick is not written during the test.
+
+When the test is done, open **Service → Manual Operation** and press **Save to USB**. That copies the logs once, syncs, unmounts, and powers the stick off. Wait until the status says **Unplug now**, then take the stick. Pulling it while it says **Saving…** can corrupt the filesystem, and on a worn stick that can stop the controller from showing up again. After that, the stick stays quiet until it is unplugged and inserted again, and Save is pressed again.
+
+A write error stops the copy so a failing stick is not written until it dies. The copy also stops while less than 64 MB is free. Either way the logs are still on the Pi.
 
 Format a stick:
 
 ```text
-Windows:  format E: /FS:exFAT /V:SPINELOGS /Q
+Windows:  format E: /FS:exFAT /V:SPINELOGS
 Linux:    sudo fatlabel /dev/sda1 SPINELOGS
 ```
+
+On Windows, leave off `/Q` so the format scans the media. Check the Linux device with `lsblk` before labeling it.
 
 Set `logging.usb.enabled: false` in `config.yaml` to leave the stick unused.
 

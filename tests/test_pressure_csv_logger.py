@@ -62,9 +62,13 @@ class PressureCsvLoggerTests(unittest.TestCase):
                 "timestamp",
                 "peristaltic_pump_set_speed_rpm",
                 "cartridge_input_bar",
+                "cartridge_input_v",
                 "cartridge_output_bar",
+                "cartridge_output_v",
                 "pump_input_bar",
+                "pump_input_v",
                 "pump_output_bar",
+                "pump_output_v",
             ],
         )
 
@@ -87,6 +91,12 @@ class PressureCsvLoggerTests(unittest.TestCase):
                 "Pump Output": 45.67,
             },
             peristaltic_pump_set_speed_rpm=60,
+            voltages={
+                "Cartridge Input": -0.014858,
+                "Cartridge Output": 0.0969,
+                "Pump Input": 0.0,
+                "Pump Output": float("nan"),
+            },
         )
         self.logger.stop_logging()
 
@@ -96,7 +106,17 @@ class PressureCsvLoggerTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(
             rows[1][1:],
-            ["60.00", "-11.50", "75.00", "12.34", "45.67"],
+            [
+                "60.00",
+                "-11.50",
+                "-0.014858",
+                "75.00",
+                "0.096900",
+                "12.34",
+                "0.000000",
+                "45.67",
+                "",
+            ],
         )
 
     def test_each_start_creates_a_new_file(self) -> None:
@@ -200,16 +220,23 @@ class PressureCaptureLoopTests(unittest.TestCase):
         self.logger = PressureCSVLogger(self.config)
         self.reads = 0
 
-        def _read_pressures() -> dict:
+        def _read_pressure_sample() -> tuple[dict, dict]:
             self.reads += 1
-            return {
+            pressures = {
                 "Cartridge Input": float(self.reads),
                 "Cartridge Output": 0.0,
                 "Pump Input": 0.0,
                 "Pump Output": 0.0,
             }
+            voltages = {
+                "Cartridge Input": 0.012345,
+                "Cartridge Output": 0.0,
+                "Pump Input": 0.0,
+                "Pump Output": 0.0,
+            }
+            return pressures, voltages
 
-        self.reader = SimpleNamespace(read_pressures=_read_pressures)
+        self.reader = SimpleNamespace(read_pressure_sample=_read_pressure_sample)
 
     def tearDown(self) -> None:
         if self.logger.is_logging:
@@ -237,8 +264,32 @@ class PressureCaptureLoopTests(unittest.TestCase):
         with path.open(newline="") as handle:
             rows = list(csv.reader(handle))
         self.assertEqual(rows[0][1], "peristaltic_pump_set_speed_rpm")
+        self.assertEqual(rows[0][3], "cartridge_input_v")
         self.assertGreaterEqual(len(rows), 2)
         self.assertEqual(rows[1][1], "45.00")
+        self.assertEqual(rows[1][3], "0.012345")
+
+    def test_accumulator_pops_one_finished_second(self) -> None:
+        from pressure_csv_logger import PressureSecondAccumulator
+
+        accumulator = PressureSecondAccumulator(window_s=10.0)
+        accumulator.add(
+            {"Pump In": 1.0, "Pump Out": float("nan")},
+            {"Pump In": 0.01},
+        )
+        accumulator.add({"Pump In": 3.0}, {"Pump In": 0.03})
+        self.assertIsNone(accumulator.pop())
+        accumulator.window_s = 0.0
+        accumulator.add({}, {})
+        bars, volts = accumulator.pop()
+        self.assertIsNone(accumulator.pop())
+        self.assertAlmostEqual(bars["Pump In"]["mean"], 2.0)
+        self.assertAlmostEqual(bars["Pump In"]["max"], 3.0)
+        self.assertAlmostEqual(bars["Pump In"]["min"], 1.0)
+        self.assertNotIn("Pump Out", bars)
+        self.assertAlmostEqual(volts["Pump In"]["mean"], 0.02)
+        self.assertAlmostEqual(volts["Pump In"]["max"], 0.03)
+        self.assertAlmostEqual(volts["Pump In"]["min"], 0.01)
 
 
 if __name__ == "__main__":

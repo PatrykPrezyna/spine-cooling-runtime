@@ -13,9 +13,13 @@ from typing import Any, Callable, Optional
 
 from csv_logger import CSVLogger
 from fault_catalog import FaultCode, get_fault
-from pressure_csv_logger import PressureCSVLogger, PressureCaptureLoop
+from pressure_csv_logger import (
+    PressureCSVLogger,
+    PressureCaptureLoop,
+    PressureSecondAccumulator,
+)
 from safety_rules import TelemetrySnapshot
-from session_log_paths import log_directory, log_pressure_enabled
+from session_log_paths import log_directory
 from status_event_logger import StatusEventLogger, warning_log_edges
 from usb_log_mirror import (
     STATE_CATCHING_UP,
@@ -23,6 +27,7 @@ from usb_log_mirror import (
     STATE_EJECTING,
     STATE_ERROR,
     STATE_MIRRORING,
+    STATE_READY,
     STATE_SAFE_TO_REMOVE,
     STATE_WAITING,
     UsbLogMirror,
@@ -52,6 +57,7 @@ class SessionRecorder:
         )
         self._usb_mirror: Optional[UsbLogMirror] = None
         self._pressure_capture_loop: Optional[PressureCaptureLoop] = None
+        self.pressure_accumulator = PressureSecondAccumulator()
         self._logged_setpoints: dict[str, str] = {}
         self._logged_warning_codes: set[FaultCode] = set()
         # USB absence is logged once per session. Presence checks flicker when
@@ -83,49 +89,70 @@ class SessionRecorder:
         compressor_cooling: Optional[int] = None,
         pressures: Optional[dict] = None,
         flow_sensor_ml_per_min: Optional[float] = None,
+        temperature_voltages: Optional[dict] = None,
+        pressure_voltages: Optional[dict] = None,
     ) -> None:
         """Append one sensor-CSV row. The I/O worker calls this on its own thread."""
+        del pressures, pressure_voltages
+        finished = self.pressure_accumulator.pop()
+        pressure_stats = None
+        pressure_voltage_stats = None
+        if finished is not None:
+            pressure_stats, pressure_voltage_stats = finished
         self.csv_logger.log(
             sensor_states,
             temperatures,
             peristaltic_pump_set_speed_rpm=peristaltic_pump_set_speed_rpm,
             set_temperature_c=set_temperature_c,
             compressor_cooling=compressor_cooling,
-            pressures=pressures,
             flow_sensor_ml_per_min=flow_sensor_ml_per_min,
+            temperature_voltages=temperature_voltages,
+            pressure_stats=pressure_stats,
+            pressure_voltage_stats=pressure_voltage_stats,
         )
 
-    def start_pressure_capture(
+    def start_pressure_sampling(
         self,
         pressure_reader: Any,
         pump_set_speed_rpm_getter: Callable[[], float],
     ) -> None:
-        """Begin the 100 Hz pressure file for the whole session.
+        """Read pressure at the capture rate for the one-second sensor summary.
 
-        Skipped when ``logging.log_pressure`` is false, and when the reader
-        is unavailable, which would otherwise fill the file with blank rows.
-        Capture failure is not fatal: the sensor CSV still carries pressures
-        at the UI tick rate when pressure logging is on.
+        The 100 Hz file stays closed until ``set_fast_pressure_log(True)``.
+        Sampling is skipped when the reader is unavailable.
         """
-        if not log_pressure_enabled(self.config):
-            print("Pressure logging disabled (logging.log_pressure is false)")
-            return
-        if pressure_reader is None or not pressure_reader.is_initialized:
-            print("Pressure CSV start skipped: pressure reader unavailable")
+        if pressure_reader is None or not getattr(pressure_reader, "is_initialized", False):
+            print("Pressure sampling skipped: pressure reader unavailable")
             return
         self._stop_pressure_capture()
-        if not self.pressure_csv_logger.start_logging():
-            print("Warning: pressure CSV start failed; continuing without it")
-            return
         self._pressure_capture_loop = PressureCaptureLoop(
             pressure_reader,
             self.pressure_csv_logger,
             pump_set_speed_rpm_getter=pump_set_speed_rpm_getter,
+            accumulator=self.pressure_accumulator,
         )
         self._pressure_capture_loop.start()
 
+    @property
+    def pressure_sampling_active(self) -> bool:
+        loop = self._pressure_capture_loop
+        return loop is not None and loop.is_running
+
+    def set_fast_pressure_log(self, enabled: bool) -> bool:
+        """Open or close the 100 Hz pressure file. Sampling keeps running."""
+        if not enabled:
+            if self.pressure_csv_logger is not None and self.pressure_csv_logger.is_logging:
+                self.pressure_csv_logger.stop_logging()
+            return True
+        if not self.pressure_sampling_active:
+            print("Pressure log not started: pressure reader unavailable")
+            return False
+        if self.pressure_csv_logger.is_logging:
+            return True
+        return self.pressure_csv_logger.start_logging()
+
     def start_usb_mirror(self) -> None:
-        """Copy new log bytes to a USB stick, if that copy is enabled."""
+        """Watch for a USB stick. Nothing is written until Save to USB."""
         self._usb_mirror = UsbLogMirror(
             self.config,
             source_directory=Path(log_directory(self.config)),
@@ -137,8 +164,8 @@ class SessionRecorder:
             return
         self._usb_mirror.start()
         print(
-            f"USB log copy started (label {self._usb_mirror.volume_label}, "
-            f"every {self._usb_mirror.interval_s:.1f}s)"
+            f"USB stick watch started (label {self._usb_mirror.volume_label}). "
+            "Logs stay on the Pi until Save to USB."
         )
 
     def flush(self) -> None:
@@ -227,6 +254,7 @@ class SessionRecorder:
         status = mirror.status()
         ejected = status.state in (STATE_EJECTING, STATE_SAFE_TO_REMOVE)
         present = status.state in (
+            STATE_READY,
             STATE_MIRRORING,
             STATE_CATCHING_UP,
             STATE_ERROR,

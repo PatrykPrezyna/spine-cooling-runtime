@@ -8,10 +8,11 @@ chip serves two sensors, all on I2C bus 1:
     channel 2 → address[1] (i2c-1 0x4B, catheter), P0-P1
     channel 3 → address[1] (i2c-1 0x4B, catheter), P2-P3
 
-Channel 4 is the CSF pressure sensor. It is for the animal study only and
-is not part of the clinical device. It uses the spare ADS1115 on I2C bus 3
-at 0x48, differential P0-P1 (bus 3 address 0x48 is otherwise unused; 0x49 is
-flow, 0x4A/0x4B are thermistors). Bus 3 is GPIO 22/23 on a Pi 5.
+Channels 4 and 5 are the animal-study pressure sensors. They are not part
+of the clinical device. Both use the spare ADS1115 on I2C bus 3 at 0x48:
+channel 4 is P0-P1 (Animal Pressure 1) and channel 5 is P2-P3 (Animal
+Pressure 2). Bus 3 address 0x49 is flow, and 0x4A/0x4B are thermistors.
+Bus 3 is GPIO 22/23 on a Pi 5.
 
 These chips are not the thermistor converters. Temperatures use i2c-1
 0x48/0x49 and i2c-3 0x4A/0x4B. A missing chip does not drop the others;
@@ -47,11 +48,13 @@ _DIFF_PAIRS = (
 # Fast enough for ~100 Hz × 4 single-shot channels (~400 conv/s).
 _DEFAULT_DATA_RATE = 860
 
-# CSF pressure. Animal study only — not part of the clinical device.
+# Animal-study pressure. Not part of the clinical device.
+# Both pairs are the spare ADS1115 on I2C bus 3 at 0x48.
 ANIMAL_STUDY_CSF_CHANNEL = 4
-_ANIMAL_STUDY_CSF_BUS = 3
-_ANIMAL_STUDY_CSF_ADDRESS = 0x48
-_ANIMAL_STUDY_CSF_PAIR = 0
+ANIMAL_STUDY_PRESSURE_CHANNELS = (4, 5)
+_ANIMAL_STUDY_BUS = 3
+_ANIMAL_STUDY_ADDRESS = 0x48
+_ANIMAL_STUDY_PAIRS = {4: 0, 5: 1}
 
 
 def mv_to_bar(
@@ -69,9 +72,9 @@ def channel_endpoints(ps_cfg: dict) -> dict[int, tuple[int, int, int]]:
     """Map each configured channel to ``(i2c_bus, address, diff_pair)``.
 
     Channels 0–3 stay on ``i2c_bus`` (default 1), two differential pairs per
-    chip in ``i2c_addresses``. Channel 4 is the animal-study CSF sensor and
-    is fixed to I2C bus 3 address 0x48 pair P0-P1 unless ``channel_configs``
-    overrides the bus, address, or pair.
+    chip in ``i2c_addresses``. Channels 4 and 5 are the animal-study sensors
+    and are fixed to I2C bus 3 address 0x48 (P0-P1, then P2-P3) unless
+    ``channel_configs`` overrides the bus, address, or pair.
     """
     raw_channels = ps_cfg.get("channels", [0, 1, 2, 3])
     addresses = _address_list(ps_cfg)
@@ -91,11 +94,11 @@ def channel_endpoints(ps_cfg: dict) -> dict[int, tuple[int, int, int]]:
             cfg = {}
 
         # Animal study only. Not a clinical pressure channel.
-        if channel == ANIMAL_STUDY_CSF_CHANNEL:
+        if channel in _ANIMAL_STUDY_PAIRS:
             endpoints[channel] = (
-                int(cfg.get("i2c_bus", _ANIMAL_STUDY_CSF_BUS)),
-                int(cfg.get("i2c_address", _ANIMAL_STUDY_CSF_ADDRESS)),
-                int(cfg.get("diff_pair", _ANIMAL_STUDY_CSF_PAIR)),
+                int(cfg.get("i2c_bus", _ANIMAL_STUDY_BUS)),
+                int(cfg.get("i2c_address", _ANIMAL_STUDY_ADDRESS)),
+                int(cfg.get("diff_pair", _ANIMAL_STUDY_PAIRS[channel])),
             )
             continue
 
@@ -131,7 +134,7 @@ def _address_list(ps_cfg: dict) -> list[int]:
 class ADS1115PressureReader:
     """Read differential pressure channels as bar.
 
-    Channel 4 is CSF pressure and is for the animal study only.
+    Channels 4 and 5 are animal-study pressure and are not clinical channels.
     """
 
     def __init__(self, config: dict):
@@ -141,11 +144,11 @@ class ADS1115PressureReader:
         self.channels = [int(ch) for ch in ps_cfg.get("channels", [0, 1, 2, 3])]
         self.channel_labels = self._parse_labels(ps_cfg)
         self.channel_endpoints = channel_endpoints(ps_cfg)
-        # Channel 4 (CSF) is animal-study only. The clinical channels are not.
+        # Channels 4 and 5 are animal-study only. The clinical channels are not.
         self.animal_study_only_channels = {
             channel
             for channel in self.channel_endpoints
-            if channel == ANIMAL_STUDY_CSF_CHANNEL
+            if channel in _ANIMAL_STUDY_PAIRS
         }
         self.gain = int(ps_cfg.get("gain", 16))
         self.data_rate = int(ps_cfg.get("data_rate", _DEFAULT_DATA_RATE))
@@ -265,21 +268,45 @@ class ADS1115PressureReader:
         return self.channel_labels.get(channel, f"Pressure {channel + 1}")
 
     def read_pressures(self) -> Dict[str, float]:
+        pressures, _voltages = self.read_pressure_sample()
+        return pressures
+
+    def read_pressure_sample(self) -> tuple[Dict[str, float], Dict[str, float]]:
+        """Return ``(label → bar, label → ADC volts)`` from one conversion each.
+
+        The voltage is ``AnalogIn.voltage`` before the linear mV → bar conversion.
+        """
         if not self.is_initialized:
-            return {}
+            return {}, {}
         with self._read_lock:
-            values: Dict[str, float] = {}
+            pressures: Dict[str, float] = {}
+            voltages: Dict[str, float] = {}
             for channel, analog in self._analog_inputs.items():
                 label = self._channel_label(channel)
                 try:
-                    mv = float(analog.voltage) * 1000.0
-                    values[label] = mv_to_bar(
-                        mv, self._mv_lo, self._bar_lo, self._mv_hi, self._bar_hi
+                    voltage_v = float(analog.voltage)
+                except Exception as exc:
+                    self.last_error = (
+                        f"Pressure read failed on channel {channel}: {exc}"
+                    )
+                    pressures[label] = float("nan")
+                    voltages[label] = float("nan")
+                    continue
+                voltages[label] = voltage_v
+                try:
+                    pressures[label] = mv_to_bar(
+                        voltage_v * 1000.0,
+                        self._mv_lo,
+                        self._bar_lo,
+                        self._mv_hi,
+                        self._bar_hi,
                     )
                 except Exception as exc:
-                    self.last_error = f"Pressure read failed on channel {channel}: {exc}"
-                    values[label] = float("nan")
-            return values
+                    self.last_error = (
+                        f"Pressure read failed on channel {channel}: {exc}"
+                    )
+                    pressures[label] = float("nan")
+            return pressures, voltages
 
     def cleanup(self) -> None:
         with self._read_lock:

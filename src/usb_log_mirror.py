@@ -3,10 +3,16 @@
 Local ``logs/`` remains the source of truth. This module never writes from
 the 10 Hz / 100 Hz logging threads: a daemon loop finds a volume by label
 (or an explicit mount path) and appends only the new bytes.
+
+The stick is not written while a test runs. The operator presses Save to
+USB when they want to take the logs away: one copy, then sync, unmount,
+power-off, and "Unplug now". A write error stops further copies until the
+stick is unplugged. Power-off happens only after the volume is unmounted.
 """
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import subprocess
@@ -27,6 +33,7 @@ from session_log_paths import (
 
 STATE_DISABLED = "disabled"
 STATE_WAITING = "waiting"
+STATE_READY = "ready"
 STATE_MIRRORING = "mirroring"
 STATE_CATCHING_UP = "catching_up"
 STATE_ERROR = "error"
@@ -34,6 +41,15 @@ STATE_EJECTING = "ejecting"
 STATE_SAFE_TO_REMOVE = "safe_to_remove"
 
 _CHUNK_SIZE = 64 * 1024
+# Full-content compare below this size. Larger files compare the ends only,
+# which is enough to tell a stale tail from a different file without reading
+# the whole log off the stick on every pass.
+_FULL_COMPARE_LIMIT = 1024 * 1024
+_PREFIX_CHECK_BYTES = 64 * 1024
+# Stay this far from full. A FAT/exFAT update that hits ENOSPC rewrites
+# metadata in place and is a common way a stick's filesystem, then the
+# controller, gives up.
+_FREE_RESERVE_BYTES = 64 * 1024 * 1024
 _LINUX_MOUNT_ROOTS = (
     Path("/media"),
     Path("/run/media"),
@@ -186,15 +202,113 @@ def disk_free_bytes(path: Path) -> Optional[int]:
         return None
 
 
-def append_new_bytes(source: Path, dest: Path, chunk_size: int = _CHUNK_SIZE) -> int:
-    """Copy bytes from ``source`` that are not yet in ``dest``. Returns count added."""
+def _media_errnos() -> frozenset[int]:
+    names = (
+        "EIO",
+        "ENOSPC",
+        "EROFS",
+        "ENODEV",
+        "ENXIO",
+        "ETIMEDOUT",
+        "EBUSY",
+        "EREMOTEIO",
+        "EUCLEAN",
+        "EBADMSG",
+    )
+    found: set[int] = set()
+    for name in names:
+        value = getattr(errno, name, None)
+        if isinstance(value, int):
+            found.add(value)
+    return frozenset(found)
+
+
+_MEDIA_ERRNOS = _media_errnos()
+
+
+def _is_media_error(exc: OSError) -> bool:
+    """True when retrying the write is likely to damage the stick."""
+    return exc.errno in _MEDIA_ERRNOS
+
+
+def _fsync_parent(path: Path) -> None:
+    """Make a new or replaced directory entry durable. Failures are ignored."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_DIRECTORY"):
+        flags |= os.O_DIRECTORY
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _fsync_file(handle: Any) -> None:
+    handle.flush()
+    os.fsync(handle.fileno())
+
+
+def _prefix_matches(source: Path, dest: Path, src_size: int) -> bool:
+    """True when ``dest`` still starts with the current source bytes."""
+    if src_size <= 0:
+        return True
+    if src_size <= _FULL_COMPARE_LIMIT:
+        window = src_size
+    else:
+        window = min(_PREFIX_CHECK_BYTES, src_size)
+    try:
+        with source.open("rb") as src, dest.open("rb") as dst:
+            if src.read(window) != dst.read(window):
+                return False
+            if src_size <= window:
+                return True
+            src.seek(src_size - window)
+            dst.seek(src_size - window)
+            return src.read(window) == dst.read(window)
+    except OSError:
+        return False
+
+
+def append_new_bytes(
+    source: Path,
+    dest: Path,
+    chunk_size: int = _CHUNK_SIZE,
+    max_bytes: Optional[int] = None,
+) -> int:
+    """Copy bytes from ``source`` that are not yet in ``dest``.
+
+    A longer destination is truncated when it still starts with the source,
+    instead of rewriting the whole file. ``max_bytes`` caps this pass so the
+    filesystem is not filled. Returns the number of bytes written.
+    """
     src_size = source.stat().st_size
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest_size = dest.stat().st_size if dest.exists() else 0
-    rewrite = dest_size > src_size
-    if rewrite:
+    existed = dest.exists()
+    dest_size = dest.stat().st_size if existed else 0
+    replaced = False
+
+    if dest_size > src_size:
+        if _prefix_matches(source, dest, src_size):
+            with dest.open("r+b") as dst:
+                dst.truncate(src_size)
+                _fsync_file(dst)
+            _fsync_parent(dest.parent)
+            return 0
+        if max_bytes is not None and max_bytes < src_size:
+            return 0
         dest_size = 0
+        replaced = True
+
     if dest_size == src_size:
+        return 0
+
+    remaining = None if max_bytes is None else max_bytes
+    if remaining is not None and remaining <= 0:
         return 0
 
     copied = 0
@@ -202,28 +316,49 @@ def append_new_bytes(source: Path, dest: Path, chunk_size: int = _CHUNK_SIZE) ->
     with source.open("rb") as src, dest.open(mode) as dst:
         src.seek(dest_size)
         while True:
-            chunk = src.read(chunk_size)
+            want = chunk_size
+            if remaining is not None:
+                want = min(want, remaining)
+                if want <= 0:
+                    break
+            chunk = src.read(want)
             if not chunk:
                 break
             dst.write(chunk)
             copied += len(chunk)
-        dst.flush()
-        os.fsync(dst.fileno())
+            if remaining is not None:
+                remaining -= len(chunk)
+        _fsync_file(dst)
+    if not existed or replaced:
+        _fsync_parent(dest.parent)
     return copied
 
 
-def unmount_volume(mount: Path) -> tuple[bool, str]:
-    """Flush OS buffers and unmount ``mount`` (Linux). Windows reports synced only."""
+def sync_mount(mount: Path) -> None:
+    """Flush cached writes for ``mount`` before unmount or unplug."""
+    flags = os.O_RDONLY
+    if hasattr(os, "O_DIRECTORY"):
+        flags |= os.O_DIRECTORY
     try:
-        if hasattr(os, "sync"):
-            os.sync()
+        fd = os.open(mount, flags)
     except OSError:
-        pass
+        return
+    try:
+        syncfs = getattr(os, "syncfs", None)
+        if syncfs is not None:
+            try:
+                syncfs(fd)
+            except OSError:
+                pass
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+    finally:
+        os.close(fd)
 
-    if sys.platform == "win32":
-        return True, f"Synced to {mount}. Use Safely Remove Hardware before unplugging."
 
-    device: Optional[Path] = None
+def _device_for_mount(mount: Path) -> Optional[Path]:
     try:
         resolved_mount = mount.resolve()
     except OSError:
@@ -231,44 +366,84 @@ def unmount_volume(mount: Path) -> tuple[bool, str]:
     for mount_device, mountpoint in _linux_mounts():
         try:
             if mountpoint.resolve() == resolved_mount:
-                device = mount_device
-                break
+                return mount_device
         except OSError:
             if mountpoint == mount:
-                device = mount_device
-                break
+                return mount_device
+    return None
 
+
+def _run_command(command: list[str]) -> subprocess.CompletedProcess[str] | None:
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+
+
+def _command_detail(
+    completed: subprocess.CompletedProcess[str] | None,
+    command: list[str],
+) -> str:
+    if completed is None:
+        return f"{command[0]}: unavailable"
+    return (completed.stderr or completed.stdout or "").strip()
+
+
+def _unmount_succeeded(
+    completed: subprocess.CompletedProcess[str] | None,
+    detail: str,
+) -> bool:
+    if completed is not None and completed.returncode == 0:
+        return True
+    return "not mounted" in detail.casefold()
+
+
+def unmount_volume(mount: Path) -> tuple[bool, str]:
+    """Sync ``mount``, unmount it, and only then power the device off.
+
+    Powering off a still-mounted stick cuts the controller off mid-write.
+    Windows has no unmount from here: the files are synced, then the operator
+    uses Safely Remove Hardware.
+    """
+    sync_mount(mount)
+
+    if sys.platform == "win32":
+        return True, (
+            f"Synced to {mount}. Use Safely Remove Hardware before unplugging."
+        )
+
+    device = _device_for_mount(mount)
+    errors: list[str] = []
     commands: list[list[str]] = []
     if device is not None:
         commands.append(["udisksctl", "unmount", "-b", str(device)])
-        commands.append(["udisksctl", "power-off", "-b", str(device)])
     commands.append(["umount", str(mount)])
 
-    errors: list[str] = []
     unmounted = False
     for command in commands:
-        try:
-            completed = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
-            errors.append(f"{command[0]}: {exc}")
-            continue
-        if completed.returncode == 0:
-            if len(command) > 1 and command[1] == "power-off":
-                continue
+        completed = _run_command(command)
+        detail = _command_detail(completed, command)
+        if _unmount_succeeded(completed, detail):
             unmounted = True
-            continue
-        detail = (completed.stderr or completed.stdout or "").strip()
+            break
         if detail:
             errors.append(detail)
-    if unmounted:
-        return True, f"USB unmounted ({mount})"
-    return False, "; ".join(errors) or f"Failed to unmount {mount}"
+
+    if not unmounted:
+        return False, "; ".join(errors) or f"Failed to unmount {mount}"
+
+    # The filesystem is off the stick. Power-off asks the controller to
+    # finish its own cache. It must not run while the volume is still mounted.
+    if device is not None:
+        _run_command(["udisksctl", "power-off", "-b", str(device)])
+
+    return True, f"USB unmounted ({mount})"
 
 
 class UsbLogMirror:
@@ -302,21 +477,21 @@ class UsbLogMirror:
         self._wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
+        # Held across a copy and across unmount so a final flush cannot write
+        # while the filesystem is being torn down.
+        self._copy_lock = threading.Lock()
         self._bytes_copied = 0
+        self._writes_paused = False
+        self._pause_message = ""
         self._eject_gate_needs_absence = False
         self._eject_seen_absence = False
-        # Copy/write failures are recorded once per session. The mirror retries
-        # every interval, and the OSError text changes as files grow, which
-        # was appending a new status-CSV row on almost every pass.
+        # A failed save is recorded once. Repeating the OSError text was
+        # appending a new status-CSV row on almost every attempt.
         self._error_logged = False
         self._last_emitted: Optional[tuple[str, str]] = None
         self._status = UsbMirrorStatus(
             state=STATE_DISABLED if not self.enabled else STATE_WAITING,
-            message=(
-                "USB copy off"
-                if not self.enabled
-                else f"Waiting for USB labeled {self.volume_label}"
-            ),
+            message="USB copy off" if not self.enabled else self._waiting_message(),
         )
 
     def start(self) -> None:
@@ -327,6 +502,8 @@ class UsbLogMirror:
         self._wake.clear()
         self._eject_gate_needs_absence = False
         self._eject_seen_absence = False
+        self._writes_paused = False
+        self._pause_message = ""
         self._thread = threading.Thread(
             target=self._run,
             name="usb_log_mirror",
@@ -343,11 +520,12 @@ class UsbLogMirror:
             return self._status
 
     def request_eject(self) -> None:
+        """Copy the logs once, then unmount so the stick can be unplugged."""
         if not self.enabled:
             return
         self._set_status(
             STATE_EJECTING,
-            "Ejecting USB…",
+            "Saving logs to USB…",
             mount_path=self.status().mount_path,
             can_eject=False,
         )
@@ -355,56 +533,105 @@ class UsbLogMirror:
         self._wake.set()
 
     def stop(self) -> None:
-        """Copy any remaining bytes, then stop the thread."""
+        """Stop watching the stick. Shutdown does not write to it."""
         self._stop.set()
-        self._eject.set()
         self._wake.set()
         thread = self._thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=8.0)
+            thread.join(timeout=40.0)
         self._thread = None
-        if self.enabled:
-            self._copy_available(final=True)
+
+    def _waiting_message(self) -> str:
+        return f"Insert a stick labeled {self.volume_label}"
+
+    def _ready_message(self) -> str:
+        return "Recording on the Pi. Press Save to USB to take the logs."
 
     def _run(self) -> None:
         while not self._stop.is_set():
             if self._eject.is_set():
                 self._eject.clear()
+                self._handle_eject()
                 if self._stop.is_set():
                     break
-                self._handle_eject()
             else:
-                self._copy_available(final=False)
+                self._watch_mount()
             self._wake.wait(self.interval_s)
             self._wake.clear()
 
-    def _handle_eject(self) -> None:
+    def _watch_mount(self) -> None:
+        """Update the on-screen stick status. Does not write."""
+        if self._writes_paused:
+            try:
+                physical = self._find_mount()
+            except Exception:
+                physical = None
+            if physical is None:
+                self._writes_paused = False
+                self._pause_message = ""
         mount = self._active_mount()
-        self._copy_available(final=True)
         if mount is None:
+            # Keep "Unplug now" or a failed-save message until it is gone.
+            if self._eject_gate_needs_absence and not self._eject_seen_absence:
+                return
+            if self.status().state == STATE_DISABLED:
+                return
             self._set_status(
                 STATE_WAITING,
-                f"Waiting for USB labeled {self.volume_label}",
+                self._waiting_message(),
                 can_eject=False,
             )
-            self._emit("usb", "Eject requested but no USB was mounted")
             return
-        ok, message = self._unmount(mount)
-        self._eject_gate_needs_absence = True
-        self._eject_seen_absence = False
-        if ok:
+        if self._writes_paused:
+            return
+        self._set_status(
+            STATE_READY,
+            self._ready_message(),
+            mount_path=str(mount),
+            can_eject=True,
+            free_bytes=disk_free_bytes(mount),
+        )
+
+    def _handle_eject(self) -> None:
+        """One copy, then unmount. The screen says Unplug now only if it worked."""
+        self._copy_available(final=True)
+        copy_failed = self._writes_paused or self.status().state == STATE_ERROR
+        copy_error = self.status().message if copy_failed else ""
+        with self._copy_lock:
+            mount = self._active_mount()
+            if mount is None:
+                self._set_status(
+                    STATE_WAITING,
+                    self._waiting_message(),
+                    can_eject=False,
+                )
+                self._emit("usb", "Save requested but no USB was mounted")
+                return
+            ok, message = self._unmount(mount)
+            # Block another copy before releasing the lock.
+            self._eject_gate_needs_absence = True
+            self._eject_seen_absence = False
+            if not ok:
+                self._set_status(
+                    STATE_ERROR,
+                    f"Could not finish the stick ({message}). Logs stay on the Pi.",
+                    mount_path=str(mount),
+                    can_eject=True,
+                )
+                return
+            if copy_failed:
+                self._set_status(
+                    STATE_ERROR,
+                    f"{copy_error} You can unplug.",
+                    mount_path=str(mount),
+                    can_eject=False,
+                )
+                return
             self._set_status(
                 STATE_SAFE_TO_REMOVE,
-                "USB safe to remove",
+                "Unplug now",
                 mount_path=str(mount),
                 can_eject=False,
-            )
-        else:
-            self._set_status(
-                STATE_ERROR,
-                f"Synced; eject failed ({message})",
-                mount_path=str(mount),
-                can_eject=True,
             )
 
     def _copy_available(self, *, final: bool) -> None:
@@ -413,6 +640,12 @@ class UsbLogMirror:
                 self._flush_sources()
             except Exception:
                 pass
+        with self._copy_lock:
+            self._copy_locked(final=final)
+
+    def _copy_locked(self, *, final: bool) -> None:
+        if self._writes_paused and self._release_pause_if_unplugged():
+            return
         mount = self._active_mount()
         if mount is None:
             current = self.status().state
@@ -433,14 +666,14 @@ class UsbLogMirror:
         try:
             dest_root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self._set_status(
-                STATE_ERROR,
-                f"USB not writable: {exc}",
-                mount_path=str(mount),
-                can_eject=True,
-            )
-            self._emit("usb", f"USB not writable: {exc}", error=True)
+            self._fail_copy(mount, exc, not_writable=True)
             return
+
+        free = disk_free_bytes(mount)
+        if free is None:
+            byte_budget: Optional[int] = None
+        else:
+            byte_budget = max(0, free - _FREE_RESERVE_BYTES)
 
         copied_this_pass = 0
         pending = False
@@ -448,25 +681,45 @@ class UsbLogMirror:
             sources = sorted(self.source_directory.glob("*.csv"))
             for source in sources:
                 dest = dest_root / source.name
-                added = append_new_bytes(source, dest)
+                added = append_new_bytes(source, dest, max_bytes=byte_budget)
                 copied_this_pass += added
+                if byte_budget is not None:
+                    byte_budget = max(0, byte_budget - added)
                 src_size = source.stat().st_size
                 dest_size = dest.stat().st_size if dest.exists() else 0
-                if dest_size < src_size:
+                if dest_size != src_size:
                     pending = True
         except OSError as exc:
-            self._set_status(
-                STATE_ERROR,
-                f"USB copy failed: {exc}",
-                mount_path=str(mount),
-                can_eject=True,
-            )
-            self._emit("usb", f"USB copy failed: {exc}", error=True)
+            if copied_this_pass:
+                with self._lock:
+                    self._bytes_copied += copied_this_pass
+            self._fail_copy(mount, exc, not_writable=False)
             return
 
         if copied_this_pass:
             with self._lock:
                 self._bytes_copied += copied_this_pass
+            sync_mount(mount)
+
+        if (
+            pending
+            and copied_this_pass == 0
+            and free is not None
+            and free <= _FREE_RESERVE_BYTES
+        ):
+            self._set_status(
+                STATE_ERROR,
+                "USB almost full; copying paused so the stick is not filled",
+                mount_path=str(mount),
+                can_eject=True,
+                free_bytes=free,
+            )
+            self._emit(
+                "usb",
+                "USB almost full; copying paused so the stick is not filled",
+                error=True,
+            )
+            return
 
         if pending and not final:
             state = STATE_CATCHING_UP
@@ -479,8 +732,60 @@ class UsbLogMirror:
             message,
             mount_path=str(mount),
             can_eject=True,
-            free_bytes=disk_free_bytes(mount),
+            free_bytes=free,
         )
+
+    def _release_pause_if_unplugged(self) -> bool:
+        """Drop a write pause once the stick is really gone.
+
+        Returns True when copies must still not run. A hidden mount after
+        eject is not treated as unplugged, and a successful eject keeps its
+        "safe to remove" status.
+        """
+        try:
+            physical = self._find_mount()
+        except Exception:
+            physical = None
+        if physical is None:
+            self._writes_paused = False
+            self._pause_message = ""
+            return False
+        if self.status().state == STATE_SAFE_TO_REMOVE:
+            return True
+        self._set_status(
+            STATE_ERROR,
+            self._pause_message,
+            mount_path=str(physical),
+            can_eject=True,
+        )
+        return True
+
+    def _fail_copy(self, mount: Path, exc: OSError, *, not_writable: bool) -> None:
+        if _is_media_error(exc):
+            reason = exc.strerror or "write error"
+            self._writes_paused = True
+            self._pause_message = (
+                f"USB copy failed ({reason}); copying paused to protect the stick"
+            )
+            self._set_status(
+                STATE_ERROR,
+                self._pause_message,
+                mount_path=str(mount),
+                can_eject=True,
+            )
+            self._emit("usb", self._pause_message, error=True)
+            return
+        if not_writable:
+            message = f"USB not writable: {exc}"
+        else:
+            message = f"USB copy failed: {exc}"
+        self._set_status(
+            STATE_ERROR,
+            message,
+            mount_path=str(mount),
+            can_eject=True,
+        )
+        self._emit("usb", message, error=True)
 
     def _active_mount(self) -> Optional[Path]:
         try:

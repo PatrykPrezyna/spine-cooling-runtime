@@ -15,10 +15,11 @@ if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
 from animal_study import (  # noqa: E402
+    ANIMAL_PRESSURE_1,
+    ANIMAL_PRESSURE_2,
     ANIMAL_STUDY_STEPS,
     NASAL_DISPLAY,
     NASAL_SOURCE_LABEL,
-    PERFUSION_SERIES,
     animal_study_temperature_sources,
 )
 from status_event_logger import StatusEventLogger  # noqa: E402
@@ -54,7 +55,8 @@ class AnimalStudySourceTests(unittest.TestCase):
             ],
         )
         self.assertEqual(sources[-1], (NASAL_DISPLAY, NASAL_SOURCE_LABEL))
-        self.assertEqual(PERFUSION_SERIES, "Perfusion")
+        self.assertEqual(ANIMAL_PRESSURE_1, "Animal Pressure 1")
+        self.assertEqual(ANIMAL_PRESSURE_2, "Animal Pressure 2")
         self.assertEqual(len(ANIMAL_STUDY_STEPS), 3)
 
 

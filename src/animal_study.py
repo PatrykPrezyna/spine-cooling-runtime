@@ -1,14 +1,16 @@
 """Animal-study page only. Not part of the clinical device.
 
 Nasal temperature reads the Reserve 1 probe until that sensor is renamed.
-Perfusion pressure is a placeholder trace: the sensor is not chosen yet.
+Animal Pressure 1 and Animal Pressure 2 are the two pairs on the spare
+ADS1115 (I2C bus 3, 0x48).
 """
 
 from __future__ import annotations
 
 NASAL_DISPLAY = "Nasal"
 NASAL_SOURCE_LABEL = "Reserve 1"
-PERFUSION_SERIES = "Perfusion"
+ANIMAL_PRESSURE_1 = "Animal Pressure 1"
+ANIMAL_PRESSURE_2 = "Animal Pressure 2"
 
 # Guided checklist the anesthesiologist acknowledges during a study.
 ANIMAL_STUDY_STEPS = (

@@ -187,7 +187,7 @@ FAULTS: dict[FaultCode, FaultDef] = {
         (
             "Insert a USB stick labeled SPINELOGS (exFAT or FAT32).",
             "Wait until Service → Manual Operation shows copying.",
-            "Use Eject before removing the stick.",
+            "Press Save to USB and wait until it says Unplug now.",
         ),
     ),
     FaultCode.SD_STORAGE_LOW: _fault(
@@ -214,7 +214,7 @@ FAULTS: dict[FaultCode, FaultDef] = {
             "Previous session copies are filling the stick.",
         ),
         (
-            "Eject the stick, copy files off, and delete old logs.",
+            "Press Save to USB, unplug when it says Unplug now, and delete old logs.",
             "Reinsert a stick with more than 1 GB free.",
         ),
     ),

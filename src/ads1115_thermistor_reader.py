@@ -177,22 +177,39 @@ class ADS1115ThermistorReader:
         return self.rt_table
 
     def read_temperatures(self) -> Dict[str, float]:
+        temperatures, _voltages = self.read_temperature_sample()
+        return temperatures
+
+    def read_temperature_sample(self) -> Tuple[Dict[str, float], Dict[str, float]]:
+        """Return ``(label → °C, label → ADC volts)`` from one conversion each.
+
+        The voltage is ``AnalogIn.voltage`` before the divider is turned into °C.
+        """
         if not self.is_initialized:
-            return {}
-        values: Dict[str, float] = {}
+            return {}, {}
+        temperatures: Dict[str, float] = {}
+        voltages: Dict[str, float] = {}
         for channel, analog in self._analog_inputs.items():
+            label = self._label(channel)
             try:
-                millivolts = float(analog.voltage) * 1000.0
-                values[self._label(channel)] = millivolts_to_celsius(
-                    millivolts,
+                voltage_v = float(analog.voltage)
+            except Exception as exc:
+                self.last_error = f"Thermistor read failed on channel {channel}: {exc}"
+                temperatures[label] = float("nan")
+                voltages[label] = float("nan")
+                continue
+            voltages[label] = voltage_v
+            try:
+                temperatures[label] = millivolts_to_celsius(
+                    voltage_v * 1000.0,
                     self._table_for(channel),
                     vref_v=DEFAULT_VREF_V,
                     rs_ohm=DEFAULT_RS_OHM,
                 )
             except Exception as exc:
                 self.last_error = f"Thermistor read failed on channel {channel}: {exc}"
-                values[self._label(channel)] = float("nan")
-        return values
+                temperatures[label] = float("nan")
+        return temperatures, voltages
 
     def cleanup(self) -> None:
         self._analog_inputs = {}

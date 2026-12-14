@@ -78,6 +78,8 @@ KNOWN_LABELS = {
     "pump_out": "Pump Out",
     "heat_ex": "Heat Ex",
     "csf": "CSF",
+    "animal_pressure_1": "Animal Pressure 1",
+    "animal_pressure_2": "Animal Pressure 2",
 }
 
 _MAX_PLOT_POINTS = 12000
@@ -305,7 +307,7 @@ def _load_sensors_csv(
             for column in fieldnames
             if column.endswith("_c") and column not in SKIP_TEMP_COLUMNS
         ]
-        pressure_columns = [column for column in fieldnames if column.endswith("_bar")]
+        pressure_columns, pressure_suffix = _sensor_pressure_columns(fieldnames)
         names = [csv_slug_to_label(column[:-2]) for column in temp_columns]
         samples: list[tuple[float, dict[str, float]]] = []
         extras: list[tuple[float, dict[str, float]]] = []
@@ -329,12 +331,26 @@ def _load_sensors_csv(
             )
             extra["compressor_cooling"] = _as_float(row.get("compressor_cooling"))
             for column in pressure_columns:
-                extra[csv_slug_to_label(column[:-4])] = _as_float(row.get(column))
+                extra[csv_slug_to_label(column[: -len(pressure_suffix)])] = _as_float(
+                    row.get(column)
+                )
             extras.append((ts, extra))
             set_temp = extra["set_temperature_c"]
             if not math.isnan(set_temp):
                 last_set_temp = set_temp
     return names, samples, extras, last_set_temp
+
+
+def _sensor_pressure_columns(fieldnames: list[str]) -> tuple[list[str], str]:
+    """Return pressure columns and the suffix to strip for the sensor name.
+
+    New sensor logs store one-second ``*_bar_mean``. Older logs and the
+    100 Hz file store the sample as ``*_bar``.
+    """
+    means = [column for column in fieldnames if column.endswith("_bar_mean")]
+    if means:
+        return means, "_bar_mean"
+    return [column for column in fieldnames if column.endswith("_bar")], "_bar"
 
 
 def _load_pressure_csv(
@@ -368,7 +384,15 @@ def _load_pressure_csv(
 def _pressure_from_sensors(
     extras: list[tuple[float, dict[str, float]]],
 ) -> tuple[list[str], list[tuple[float, dict[str, float]]]]:
-    preferred = ("Pump In", "Pump Out", "Catheter In", "Catheter Out", "CSF")
+    preferred = (
+        "Pump In",
+        "Pump Out",
+        "Catheter In",
+        "Catheter Out",
+        "CSF",
+        "Animal Pressure 1",
+        "Animal Pressure 2",
+    )
     present = [name for name in preferred if any(name in row for _ts, row in extras)]
     if not present:
         return [], []

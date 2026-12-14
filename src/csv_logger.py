@@ -1,4 +1,4 @@
-"""CSV data logger for temperature, actuators, and pressure readings."""
+"""CSV data logger for temperature, actuators, pressure, and ADC voltage."""
 
 import csv
 import math
@@ -15,8 +15,43 @@ from session_log_paths import (
 )
 
 
+def _csv_stat(entry: object, stat: str, spec: str) -> str:
+    """Format one mean/max/min value, or blank when that second has none."""
+    if not isinstance(entry, dict):
+        return ""
+    value = entry.get(stat)
+    if value is None:
+        return ""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return ""
+    if math.isnan(number):
+        return ""
+    return format(number, spec)
+
+
+def _csv_volts(value: object) -> str:
+    """Format an ADS1115 voltage in volts, or blank when the sample is missing."""
+    if value is None:
+        return ""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if math.isnan(number):
+        return ""
+    return f"{number:.6f}"
+
+
 class CSVLogger:
-    """Append sensor + temperature + pressure samples to a timestamped CSV file."""
+    """Append sensor + temperature + pressure samples to a timestamped CSV file.
+
+    Each temperature column ``<name>_c`` is followed by ``<name>_v``, the
+    ADS1115 voltage in volts from that same conversion. Each pressure sensor
+    is one finished second: ``<name>_bar_mean``, ``_bar_max``, ``_bar_min``,
+    then the same three for the ADC voltage in volts.
+    """
 
     def __init__(self, config: dict, session_start: Optional[datetime] = None):
         self.csv_directory = log_directory(config)
@@ -69,14 +104,20 @@ class CSVLogger:
     ) -> list[str]:
         header = ['timestamp']
         for name in temperature_columns:
-            header.append(f"{self._csv_slug(name)}_c")
+            slug = self._csv_slug(name)
+            header.append(f"{slug}_c")
+            header.append(f"{slug}_v")
         header.append('set_temperature_c')
         header.append('peristaltic_pump_set_speed_rpm')
         header.append('pump_flow_ml_per_s')
         header.append('flow_sensor_ml_per_min')
         header.append('compressor_cooling')
         for name in pressure_columns:
-            header.append(f"{self._csv_slug(name)}_bar")
+            slug = self._csv_slug(name)
+            for stat in ("mean", "max", "min"):
+                header.append(f"{slug}_bar_{stat}")
+            for stat in ("mean", "max", "min"):
+                header.append(f"{slug}_v_{stat}")
         return header
 
     def start_logging(self) -> bool:
@@ -112,8 +153,12 @@ class CSVLogger:
         compressor_cooling: Optional[int] = None,
         pressures: Optional[dict] = None,
         flow_sensor_ml_per_min: Optional[float] = None,
+        temperature_voltages: Optional[dict] = None,
+        pressure_voltages: Optional[dict] = None,
+        pressure_stats: Optional[dict] = None,
+        pressure_voltage_stats: Optional[dict] = None,
     ):
-        """Append a single row with temperature, actuators, and pressures.
+        """Append a single row with temperature, ADC voltage, actuators, and pressures.
 
         ``sensor_states`` is accepted for backwards compatibility but is no
         longer logged — the cartridge level digital sensors are tracked in
@@ -123,21 +168,31 @@ class CSVLogger:
         ``set_temperature_c`` is the user-selected target temperature.
         ``compressor_cooling`` is 1 when the compressor relay is on (cooling),
         0 when off (idle).
-        ``pressures`` maps label → bar (logged to two decimal places).
+        ``pressures`` is accepted for compatibility and is not written. The
+        sensor file records one finished second of pressure as mean, max,
+        and min (bar to two decimals, ADC volts to six).
         ``flow_sensor_ml_per_min`` is the 4–20 mA meter reading when present.
+        ``temperature_voltages`` maps temperature labels to ADS1115 volts.
+        ``pressure_stats`` and ``pressure_voltage_stats`` map each pressure
+        label to ``{"mean", "max", "min"}``. Rows with no finished second
+        leave those cells blank.
         """
         del sensor_states  # not logged anymore; kept for API compatibility
+        del pressures, pressure_voltages
         if not self.is_logging:
             return
 
         try:
             timestamp = datetime.now().isoformat()
             temperatures = temperatures or {}
-            pressures = pressures or {}
+            temperature_voltages = temperature_voltages or {}
+            pressure_stats = pressure_stats or {}
+            pressure_voltage_stats = pressure_voltage_stats or {}
             row: list = [timestamp]
             for column in self.temperature_columns:
                 value = temperatures.get(column)
                 row.append(f"{float(value):.3f}" if value is not None else "")
+                row.append(_csv_volts(temperature_voltages.get(column)))
             row.append(
                 f"{float(set_temperature_c):.3f}"
                 if set_temperature_c is not None
@@ -169,13 +224,12 @@ class CSVLogger:
                 else ""
             )
             for column in self.pressure_columns:
-                value = pressures.get(column)
-                if value is None or (
-                    isinstance(value, float) and math.isnan(value)
-                ):
-                    row.append("")
-                else:
-                    row.append(f"{float(value):.2f}")
+                for stat in ("mean", "max", "min"):
+                    row.append(_csv_stat(pressure_stats.get(column), stat, ".2f"))
+                for stat in ("mean", "max", "min"):
+                    row.append(
+                        _csv_stat(pressure_voltage_stats.get(column), stat, ".6f")
+                    )
 
             self.csv_writer.writerow(row)
             self.file_handle.flush()

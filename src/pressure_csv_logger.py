@@ -15,6 +15,7 @@ import csv
 import math
 import threading
 import time
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -23,8 +24,98 @@ from config_sections import pressure_cfg
 from session_log_paths import log_directory, pressure_filename_format
 
 
+def _finite(value: object) -> Optional[float]:
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number):
+        return None
+    return number
+
+
+def _summarize(samples: dict[str, list[float]]) -> dict[str, dict[str, float]]:
+    summary: dict[str, dict[str, float]] = {}
+    for label, values in samples.items():
+        if not values:
+            continue
+        summary[label] = {
+            "mean": sum(values) / len(values),
+            "max": max(values),
+            "min": min(values),
+        }
+    return summary
+
+
+class PressureSecondAccumulator:
+    """Turn fast pressure samples into one mean/max/min window per second.
+
+    The capture thread calls ``add`` on every read. The sensor log calls
+    ``pop`` once per row and receives a finished window, or nothing when
+    the current second is still open.
+    """
+
+    def __init__(self, window_s: float = 1.0):
+        self.window_s = float(window_s)
+        self._lock = threading.Lock()
+        self._bars: dict[str, list[float]] = {}
+        self._volts: dict[str, list[float]] = {}
+        self._window_start = time.monotonic()
+        self._ready: deque[tuple[dict, dict]] = deque()
+
+    def add(
+        self,
+        pressures: Optional[dict] = None,
+        voltages: Optional[dict] = None,
+    ) -> None:
+        with self._lock:
+            self._extend(self._bars, pressures or {})
+            self._extend(self._volts, voltages or {})
+            if time.monotonic() - self._window_start < self.window_s:
+                return
+            bars = _summarize(self._bars)
+            volts = _summarize(self._volts)
+            self._bars = {}
+            self._volts = {}
+            self._window_start = time.monotonic()
+            if bars or volts:
+                self._ready.append((bars, volts))
+
+    def pop(self) -> Optional[tuple[dict, dict]]:
+        """Return the oldest finished second, once."""
+        with self._lock:
+            if not self._ready:
+                return None
+            return self._ready.popleft()
+
+    @staticmethod
+    def _extend(bucket: dict[str, list[float]], samples: dict) -> None:
+        for label, value in samples.items():
+            number = _finite(value)
+            if number is None:
+                continue
+            bucket.setdefault(str(label), []).append(number)
+
+
+def _csv_volts(value: object) -> str:
+    """Format an ADS1115 voltage in volts, or blank when the sample is missing."""
+    if value is None:
+        return ""
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return ""
+    if math.isnan(number):
+        return ""
+    return f"{number:.6f}"
+
+
 class PressureCSVLogger:
-    """Append pressure samples to a dedicated CSV file while capture is on."""
+    """Append pressure samples to a dedicated CSV file while capture is on.
+
+    Each ``<name>_bar`` column is followed by ``<name>_v``, the ADS1115
+    voltage in volts from that same conversion.
+    """
 
     # Flush every N rows so a crash loses at most a short burst, without
     # paying fsync cost on every high-rate sample.
@@ -68,7 +159,9 @@ class PressureCSVLogger:
     def _build_header(self, pressure_columns: list[str]) -> list[str]:
         header = ["timestamp", "peristaltic_pump_set_speed_rpm"]
         for name in pressure_columns:
-            header.append(f"{self._csv_slug(name)}_bar")
+            slug = self._csv_slug(name)
+            header.append(f"{slug}_bar")
+            header.append(f"{slug}_v")
         return header
 
     def _next_csv_path(self) -> Path:
@@ -130,11 +223,13 @@ class PressureCSVLogger:
         self,
         pressures: Optional[dict] = None,
         peristaltic_pump_set_speed_rpm: Optional[float] = None,
+        voltages: Optional[dict] = None,
     ) -> None:
         """Append one pressure row (no-op when capture is not running).
 
         ``peristaltic_pump_set_speed_rpm`` is the latest stepper setpoint
         (0 when the pump is not running), matching the session CSV column.
+        ``voltages`` maps the same labels to ADS1115 volts from that sample.
         """
         with self._lock:
             if not self.is_logging or self.csv_writer is None or self.file_handle is None:
@@ -142,6 +237,7 @@ class PressureCSVLogger:
 
             try:
                 pressures = pressures or {}
+                voltages = voltages or {}
                 row: list = [datetime.now().isoformat()]
                 row.append(
                     f"{float(peristaltic_pump_set_speed_rpm):.2f}"
@@ -156,6 +252,7 @@ class PressureCSVLogger:
                         row.append("")
                     else:
                         row.append(f"{float(value):.2f}")
+                    row.append(_csv_volts(voltages.get(column)))
                 self.csv_writer.writerow(row)
                 self._rows_since_flush += 1
                 if self._rows_since_flush >= self._FLUSH_EVERY_N_ROWS:
@@ -219,10 +316,12 @@ class PressureCaptureLoop:
         logger: PressureCSVLogger,
         rate_hz: Optional[float] = None,
         pump_set_speed_rpm_getter: Optional[Callable[[], float]] = None,
+        accumulator: Optional[PressureSecondAccumulator] = None,
     ):
         self._pressure_reader = pressure_reader
         self._logger = logger
         self._pump_set_speed_rpm_getter = pump_set_speed_rpm_getter
+        self._accumulator = accumulator
         self._rate_hz = max(
             1.0, float(rate_hz if rate_hz is not None else logger.capture_rate_hz)
         )
@@ -258,16 +357,25 @@ class PressureCaptureLoop:
         next_t = time.perf_counter()
         while not self._stop.is_set():
             try:
+                pressures: dict = {}
+                voltages: dict = {}
                 if self._pressure_reader is not None:
-                    pressures = self._pressure_reader.read_pressures()
-                else:
-                    pressures = {}
+                    read_sample = getattr(
+                        self._pressure_reader, "read_pressure_sample", None
+                    )
+                    if read_sample is not None:
+                        pressures, voltages = read_sample()
+                    else:
+                        pressures = self._pressure_reader.read_pressures()
+                if self._accumulator is not None:
+                    self._accumulator.add(pressures, voltages)
                 pump_speed: Optional[float] = None
                 if self._pump_set_speed_rpm_getter is not None:
                     pump_speed = float(self._pump_set_speed_rpm_getter())
                 self._logger.log(
                     pressures,
                     peristaltic_pump_set_speed_rpm=pump_speed,
+                    voltages=voltages,
                 )
             except Exception as exc:
                 print(f"Pressure capture loop error: {exc}")

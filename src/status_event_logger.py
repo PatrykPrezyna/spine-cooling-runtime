@@ -17,9 +17,13 @@ from version import __version__
 
 
 def _is_usb_copy_error(message: str) -> bool:
-    """True for mirror failures that retry for the rest of the session."""
+    """True for mirror failures that would otherwise repeat all session."""
     text = message.casefold()
-    return "not writable" in text or "copy failed" in text
+    return (
+        "not writable" in text
+        or "copy failed" in text
+        or "copying paused" in text
+    )
 
 
 def warning_log_edges(
