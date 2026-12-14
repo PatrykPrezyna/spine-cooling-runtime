@@ -170,9 +170,21 @@ class UsbLogMirrorTests(unittest.TestCase):
         time.sleep(0.4)
         self.assertFalse(dest.exists())
 
+        self.mirror.request_save()
+        self._wait_for(lambda: dest.exists() and self.mirror.status().state == STATE_READY)
+        self.assertEqual(dest.read_text(encoding="utf-8"), "h\n1\n")
+        self.assertEqual(self._unmounts, [])
+        self.assertTrue(self.mirror.status().can_eject)
+
+        sensors.write_text("h\n1\n2\n", encoding="utf-8")
+        self.mirror.request_save()
+        self._wait_for(lambda: dest.read_text(encoding="utf-8") == "h\n1\n2\n")
+        self.assertEqual(self.mirror.status().state, STATE_READY)
+        self.assertEqual(self._unmounts, [])
+
         self.mirror.request_eject()
         self._wait_for(lambda: self.mirror.status().state == STATE_SAFE_TO_REMOVE)
-        self.assertEqual(dest.read_text(encoding="utf-8"), "h\n1\n")
+        self.assertEqual(dest.read_text(encoding="utf-8"), "h\n1\n2\n")
         self.assertEqual(
             (self.usb / "logs" / "20260819_140000_status_and_errors.csv").read_text(
                 encoding="utf-8"
@@ -396,23 +408,36 @@ class UsbStatusUiTests(unittest.TestCase):
         from gui import ServiceTab
 
         tab = ServiceTab()
+        saved = []
         clicked = []
+        tab.on_usb_save_callback = lambda: saved.append(True)
         tab.on_usb_eject_callback = lambda: clicked.append(True)
         tab.update_usb_status("waiting", "Insert a stick labeled SPINELOGS", False)
         self.assertFalse(tab.usb_eject_button.isEnabled())
-        self.assertEqual(tab.usb_eject_button.text(), "Save to USB")
+        self.assertEqual(tab.usb_save_button.text(), "Save to USB")
+        self.assertEqual(tab.usb_eject_button.text(), "Eject")
+        self.assertFalse(tab.usb_save_button.isEnabled())
         tab.update_usb_status(
             "ready",
-            "Recording on the Pi. Press Save to USB to take the logs.",
+            "USB ready. Save to USB copies the new logs.",
             True,
         )
+        self.assertTrue(tab.usb_save_button.isEnabled())
         self.assertTrue(tab.usb_eject_button.isEnabled())
         self.assertIn("Save to USB", tab.usb_status_label.text())
+        tab.usb_save_button.click()
+        self.assertEqual(saved, [True])
+        tab.update_usb_status("mirroring", "Saving…", False)
+        self.assertFalse(tab.usb_save_button.isEnabled())
+        self.assertFalse(tab.usb_eject_button.isEnabled())
+        self.assertEqual(tab.usb_save_button.text(), "Saving…")
+        tab.update_usb_status("ready", "Saved. You can save again.", True)
         tab.usb_eject_button.click()
         self.assertEqual(clicked, [True])
-        tab.update_usb_status("ejecting", "Saving logs to USB…", False)
+        tab.update_usb_status("ejecting", "Ejecting…", False)
+        self.assertFalse(tab.usb_save_button.isEnabled())
         self.assertFalse(tab.usb_eject_button.isEnabled())
-        self.assertEqual(tab.usb_eject_button.text(), "Saving…")
+        self.assertEqual(tab.usb_eject_button.text(), "Ejecting…")
         tab.update_usb_status("safe_to_remove", "Unplug now", False)
         self.assertFalse(tab.usb_eject_button.isEnabled())
 
@@ -437,7 +462,17 @@ class UsbStatusUiTests(unittest.TestCase):
         tab.pressure_log_button.click()
         self.assertFalse(tab.pressure_log_button.isChecked())
         self.assertEqual(tab.pressure_log_button.text(), "Pressure log")
-        self.assertEqual(tab.usb_status_label.text(), "Unplug now")
+
+        tab.resize(760, 120)
+        tab.show()
+        cls_app = self._app
+        cls_app.processEvents()
+        save_right = tab.usb_save_button.geometry().right()
+        eject_left = tab.usb_eject_button.geometry().left()
+        eject_right = tab.usb_eject_button.geometry().right()
+        pressure_left = tab.pressure_log_button.geometry().left()
+        self.assertGreater(eject_left, save_right)
+        self.assertGreater(pressure_left, eject_right + 24)
 
 
 if __name__ == "__main__":

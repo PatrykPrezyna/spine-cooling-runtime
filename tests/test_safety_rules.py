@@ -311,7 +311,7 @@ class WarningTests(unittest.TestCase):
         self.assertIn(FaultCode.SHUTDOWN_PROCEDURE_STARTED, active)
         self.assertNotIn(FaultCode.RUNNING_ON_BATTERY, active)
 
-    def test_USB_NOT_PRESENT_when_logging_enabled(self) -> None:
+    def test_USB_NOT_PRESENT_does_not_warn(self) -> None:
         active = evaluate(
             _ctx(
                 telemetry=TelemetrySnapshot(
@@ -320,7 +320,7 @@ class WarningTests(unittest.TestCase):
                 )
             )
         )
-        self.assertIn(FaultCode.USB_NOT_PRESENT, active)
+        self.assertNotIn(FaultCode.USB_NOT_PRESENT, active)
         self.assertNotIn(FaultCode.USB_STORAGE_LOW, active)
 
     def test_USB_NOT_PRESENT_skipped_after_eject(self) -> None:

@@ -280,8 +280,9 @@ class WarningTests(_TripCase, unittest.TestCase):
     def test_BATTERY_LOW_trips_on_its_own(self) -> None:
         self._trips_on_its_own(FaultCode.BATTERY_LOW)
 
-    def test_USB_NOT_PRESENT_trips_on_its_own(self) -> None:
-        self._trips_on_its_own(FaultCode.USB_NOT_PRESENT)
+    def test_USB_NOT_PRESENT_is_off_for_now(self) -> None:
+        active = evaluate(_trip(FaultCode.USB_NOT_PRESENT))
+        self.assertNotIn(FaultCode.USB_NOT_PRESENT, active)
 
     def test_SD_STORAGE_LOW_trips_on_its_own(self) -> None:
         self._trips_on_its_own(FaultCode.SD_STORAGE_LOW)

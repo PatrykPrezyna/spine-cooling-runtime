@@ -267,7 +267,7 @@ def _capture_all(app: QApplication, config: dict) -> list[tuple[str, str, Path]]
     add(
         "11_service_manual",
         "Service — Manual Operation",
-        "Reached from the gear icon on the expert page. Jog or run the pump, set flow, and enable compressor control. Save to USB copies the logs. Pressure log on that same row turns the fast pressure file on. Do not use this during a patient session unless instructed.",
+        "Reached from the gear icon on the expert page. Jog or run the pump, set flow, and enable compressor control. Save to USB copies the logs and can be pressed again. Eject closes the stick. Pressure log sits further right on that row and turns the fast pressure file on. Do not use this during a patient session unless instructed.",
     )
 
     ui.close()

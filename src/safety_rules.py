@@ -200,10 +200,9 @@ def _storage_min_free_bytes(ctx: RuleContext) -> int:
 
 
 def _check_usb_not_present(ctx: RuleContext) -> bool:
-    tel = ctx.telemetry
-    if not tel.usb_logging_enabled or tel.usb_ejected:
-        return False
-    return tel.usb_present is False
+    """Off for now. A missing stick does not warn. The rule stays in the list."""
+    del ctx
+    return False
 
 
 def _check_sd_storage_low(ctx: RuleContext) -> bool:

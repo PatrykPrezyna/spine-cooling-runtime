@@ -13,6 +13,7 @@
   <p>Revision A &nbsp;·&nbsp; 24 August 2026 &nbsp;·&nbsp; Updated 14 December 2026 &nbsp;·&nbsp; Spine Cooling Runtime</p>
   <nav class="docs">
     <a href="Spine_Cooling_Operator_Guide.html">Operator guide</a>
+    <a href="Altera_Prototype_Instructions.html">Altera prototype</a>
     <a href="Main_and_Animal_Operator_Guide.html">Main and animal study</a>
     <a href="../verification/Verification_Protocol.html">Verification documentation</a>
   </nav>
@@ -44,13 +45,13 @@
   during the test.
 </p>
 <ol>
-  <li>When the test is done, open <strong>Service → Manual Operation</strong>.</li>
-  <li>Press <strong>Save to USB</strong>. The status changes to <strong>Saving…</strong>.</li>
-  <li>Wait until the status says <strong>Unplug now</strong>, then take the stick.</li>
+  <li>Open <strong>Service → Manual Operation</strong>.</li>
+  <li>Press <strong>Save to USB</strong>. The stick stays in, so press it again whenever you want a newer copy.</li>
+  <li>When you are finished, press <strong>Eject</strong>. Wait until the status says <strong>Unplug now</strong>, then take the stick.</li>
 </ol>
 <p>
-  Do not pull the stick while it says <strong>Saving…</strong>. The full record stays on the Pi.
-  <strong>Pressure log</strong>, on the same row as <strong>Save to USB</strong>, turns the fast pressure
+  Do not pull the stick while it says <strong>Saving…</strong> or <strong>Ejecting…</strong>. The full record stays on the Pi.
+  <strong>Pressure log</strong> is on that same row, separated to the right. It turns the fast pressure
   file on and off. It stays off until that button is on.
 </p>
 
@@ -120,7 +121,7 @@
 <figure>
   <p class="shot-title">Service — Manual Operation</p>
   <img src="screenshots/10_service_manual.png" alt="Service Manual Operation tab with compressor and pump controls." />
-  <figcaption>Reached from the gear button on the expert page. Jog or run the pump, set flow, and enable compressor control. <strong>Save to USB</strong> copies the logs onto the stick. <strong>Pressure log</strong> on that same row turns the fast pressure file on. Do not use this during a patient session unless instructed.</figcaption>
+  <figcaption>Reached from the gear button on the expert page. Jog or run the pump, set flow, and enable compressor control. <strong>Save to USB</strong> copies the logs and can be pressed again. <strong>Eject</strong> closes the stick. <strong>Pressure log</strong> sits further right on that row and turns the fast pressure file on. Do not use this during a patient session unless instructed.</figcaption>
 </figure>
 
 <h2>Error handling</h2>
@@ -182,8 +183,8 @@
       <td>USB_NOT_PRESENT</td>
       <td>USB stick not present</td>
       <td><span class="badge warn">WARNING</span></td>
-      <td>USB logging is on and no USB stick is inserted.</td>
-      <td>Insert a USB stick (exFAT or FAT32). The name does not matter. On Service → Manual Operation, press Save to USB and wait until it says Unplug now.</td>
+      <td>Not shown. A missing USB stick does not raise a warning on this prototype.</td>
+      <td>Logging continues on the Pi. On Service → Manual Operation, press Save to USB when you want a copy. Press Eject and wait until it says Unplug now before you take the stick.</td>
     </tr>
     <tr>
       <td>SD_STORAGE_LOW</td>
@@ -197,7 +198,7 @@
       <td>USB stick storage below 1 GB</td>
       <td><span class="badge warn">WARNING</span></td>
       <td>The USB stick has less than 1 GB free.</td>
-      <td>Press Save to USB, unplug when it says Unplug now, and delete old logs. Reinsert a stick with more than 1 GB free.</td>
+      <td>Press Save to USB, then Eject, unplug when it says Unplug now, and delete old logs. Reinsert a stick with more than 1 GB free.</td>
     </tr>
     <tr>
       <td>FRIDGE_DEFECT</td>

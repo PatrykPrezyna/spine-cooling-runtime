@@ -186,7 +186,7 @@ FAULTS: dict[FaultCode, FaultDef] = {
         ),
         (
             "Insert a USB stick (exFAT or FAT32). The volume name does not matter.",
-            "On Service → Manual Operation, press Save to USB and wait until it says Unplug now.",
+            "On Service → Manual Operation, press Save to USB. Press Eject and wait until it says Unplug now.",
         ),
     ),
     FaultCode.SD_STORAGE_LOW: _fault(
@@ -213,7 +213,7 @@ FAULTS: dict[FaultCode, FaultDef] = {
             "Previous session copies are filling the stick.",
         ),
         (
-            "Press Save to USB, unplug when it says Unplug now, and delete old logs.",
+            "Press Save to USB, then Eject, unplug when it says Unplug now, and delete old logs.",
             "Reinsert a stick with more than 1 GB free.",
         ),
     ),

@@ -550,6 +550,12 @@ class CoolingRuntime(QObject):
             can_eject=can_eject,
         )
 
+    def on_usb_save(self) -> None:
+        if self.recorder is None:
+            return
+        self.recorder.request_usb_save()
+        self._refresh_usb_ui()
+
     def on_usb_eject(self) -> None:
         if self.recorder is None:
             return
@@ -1381,6 +1387,7 @@ class CoolingRuntime(QObject):
         ui.on_compressor_control_toggle_callback = self.on_compressor_control_toggle
         ui.on_compressor_thresholds_change_callback = self.on_compressor_thresholds_changed
         ui.main_graph_widget.on_temperature_change_callback = self.on_set_temperature_changed
+        ui.on_usb_save_callback = self.on_usb_save
         ui.on_usb_eject_callback = self.on_usb_eject
         ui.on_pressure_log_toggle_callback = self.on_pressure_log_toggle
         ui.service_tab.set_pressure_log_available(

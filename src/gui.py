@@ -1829,6 +1829,7 @@ class ServiceTab(QWidget):
         self.on_stepper_jog_stop_callback: Optional[Callable[[], None]] = None
         self.on_stepper_continuous_toggle_callback: Optional[Callable[[bool], None]] = None
         self.on_pid_run_toggle_callback: Optional[Callable[[bool], None]] = None
+        self.on_usb_save_callback: Optional[Callable[[], None]] = None
         self.on_usb_eject_callback: Optional[Callable[[], None]] = None
         self.on_pressure_log_toggle_callback: Optional[Callable[[bool], object]] = None
         # Host returns False to refuse a new pump run (open pump head).
@@ -2026,17 +2027,36 @@ class ServiceTab(QWidget):
         self.usb_status_label = QLabel("Waiting for USB")
         self.usb_status_label.setStyleSheet(self._LABEL_NEUTRAL_STYLE)
         self.usb_status_label.setWordWrap(True)
-        self.usb_eject_button = QPushButton("Save to USB")
+        self.usb_save_button = QPushButton("Save to USB")
+        self.usb_save_button.setMinimumHeight(40)
+        self.usb_save_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
+        self.usb_save_button.setEnabled(False)
+        self.usb_save_button.setToolTip(
+            "Copy new logs onto the stick. The stick stays in, so this can be pressed again."
+        )
+        self.usb_save_button.clicked.connect(self._on_usb_save_clicked)
+        self._apply_usb_action_button_style(self.usb_save_button, enabled=False)
+
+        self.usb_eject_button = QPushButton("Eject")
         self.usb_eject_button.setMinimumHeight(40)
-        self.usb_eject_button.setMaximumWidth(170)
+        self.usb_eject_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
         self.usb_eject_button.setEnabled(False)
+        self.usb_eject_button.setToolTip(
+            "Copy anything still new, then unmount the stick so it can be unplugged."
+        )
         self.usb_eject_button.clicked.connect(self._on_usb_eject_clicked)
-        self._apply_usb_eject_button_style(enabled=False)
+        self._apply_usb_action_button_style(self.usb_eject_button, enabled=False)
 
         self.pressure_log_button = QPushButton("Pressure log")
         self.pressure_log_button.setCheckable(True)
         self.pressure_log_button.setMinimumHeight(40)
-        self.pressure_log_button.setMaximumWidth(170)
+        self.pressure_log_button.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed
+        )
         self.pressure_log_button.setEnabled(False)
         self.pressure_log_button.setToolTip(
             "Save every pressure sample at 100 Hz. "
@@ -2116,8 +2136,10 @@ class ServiceTab(QWidget):
         usb_layout.setContentsMargins(8, 6, 8, 6)
         usb_layout.setSpacing(8)
         usb_layout.addWidget(self.usb_status_label, 1)
-        usb_layout.addWidget(self.pressure_log_button, 0)
+        usb_layout.addWidget(self.usb_save_button, 0)
         usb_layout.addWidget(self.usb_eject_button, 0)
+        usb_layout.addStretch(1)
+        usb_layout.addWidget(self.pressure_log_button, 0)
         self.usb_group.setLayout(usb_layout)
         main_layout.addWidget(self.usb_group)
 
@@ -2197,7 +2219,7 @@ class ServiceTab(QWidget):
         message: str = "",
         can_eject: bool = False,
     ) -> None:
-        """Update USB stick status and the Save to USB button."""
+        """Update USB stick status and the Save / Eject buttons."""
         colors = {
             "ready": "#2563eb",
             "mirroring": "#d97706",
@@ -2212,12 +2234,23 @@ class ServiceTab(QWidget):
         text = message or "USB stick"
         self.usb_status_label.setText(text)
         self.usb_status_label.setStyleSheet(self._LABEL_STRONG_TEMPLATE.format(color=color))
-        saving = state in ("ejecting", "mirroring", "catching_up")
-        self.usb_eject_button.setEnabled(bool(can_eject) and not saving)
-        self.usb_eject_button.setText("Saving…" if saving else "Save to USB")
-        self._apply_usb_eject_button_style(
-            enabled=bool(can_eject) and not saving,
-            ejecting=saving,
+        saving = state in ("mirroring", "catching_up")
+        ejecting = state == "ejecting"
+        busy = saving or ejecting
+        usable = bool(can_eject) and not busy
+        self.usb_save_button.setEnabled(usable)
+        self.usb_save_button.setText("Saving…" if saving else "Save to USB")
+        self._apply_usb_action_button_style(
+            self.usb_save_button,
+            enabled=usable,
+            busy=saving,
+        )
+        self.usb_eject_button.setEnabled(usable)
+        self.usb_eject_button.setText("Ejecting…" if ejecting else "Eject")
+        self._apply_usb_action_button_style(
+            self.usb_eject_button,
+            enabled=usable,
+            busy=ejecting,
         )
 
     def _displayed_flow_ml_per_min(self) -> int:
@@ -2479,14 +2512,19 @@ class ServiceTab(QWidget):
             }}
         """)
 
-    def _apply_usb_eject_button_style(self, enabled: bool, ejecting: bool = False) -> None:
-        if ejecting:
+    def _apply_usb_action_button_style(
+        self,
+        button: QPushButton,
+        enabled: bool,
+        busy: bool = False,
+    ) -> None:
+        if busy:
             bg, hover, border = "#d97706", "#b45309", "#b45309"
         elif enabled:
             bg, hover, border = "#2563eb", "#1d4ed8", "#1d4ed8"
         else:
             bg, hover, border = "#9ca3af", "#9ca3af", "#6b7280"
-        self.usb_eject_button.setStyleSheet(f"""
+        button.setStyleSheet(f"""
             QPushButton {{
                 background-color: {bg};
                 color: white;
@@ -2505,6 +2543,10 @@ class ServiceTab(QWidget):
                 color: #f9fafb;
             }}
         """)
+
+    def _on_usb_save_clicked(self) -> None:
+        if self.on_usb_save_callback:
+            self.on_usb_save_callback()
 
     def _on_usb_eject_clicked(self) -> None:
         if self.on_usb_eject_callback:
@@ -4408,6 +4450,7 @@ class AppWindow(QMainWindow):
         self.on_pid_run_toggle_callback: Optional[Callable[[bool], None]] = None
         self.on_compressor_control_toggle_callback: Optional[Callable[[bool], None]] = None
         self.on_compressor_thresholds_change_callback: Optional[Callable[[float, float], None]] = None
+        self.on_usb_save_callback: Optional[Callable[[], None]] = None
         self.on_usb_eject_callback: Optional[Callable[[], None]] = None
         self.on_pressure_log_toggle_callback: Optional[Callable[[bool], object]] = None
         self.on_battery_minutes_change_callback: Optional[Callable[[int], None]] = None
@@ -4661,6 +4704,7 @@ class AppWindow(QMainWindow):
         self.service_tab.on_pid_run_toggle_callback = self._on_service_pid_run_toggle
         self.service_tab.on_compressor_control_toggle_callback = self._on_service_compressor_control_toggle
         self.service_tab.on_compressor_thresholds_change_callback = self._on_service_compressor_thresholds_change
+        self.service_tab.on_usb_save_callback = self._on_service_usb_save
         self.service_tab.on_usb_eject_callback = self._on_service_usb_eject
         self.service_tab.on_pressure_log_toggle_callback = self._on_service_pressure_log_toggle
 
@@ -5017,6 +5061,10 @@ class AppWindow(QMainWindow):
     def _on_service_compressor_thresholds_change(self, off_temp_c: float, on_temp_c: float):
         if self.on_compressor_thresholds_change_callback:
             self.on_compressor_thresholds_change_callback(off_temp_c, on_temp_c)
+
+    def _on_service_usb_save(self):
+        if self.on_usb_save_callback:
+            self.on_usb_save_callback()
 
     def _on_service_usb_eject(self):
         if self.on_usb_eject_callback:

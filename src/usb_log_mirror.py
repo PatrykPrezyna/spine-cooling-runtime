@@ -4,9 +4,10 @@ Local ``logs/`` remains the source of truth. This module never writes from
 the 10 Hz / 100 Hz logging threads: a daemon loop finds a USB stick
 (any volume name, or an explicit mount path) and appends only the new bytes.
 
-The stick is not written while a test runs. The operator presses Save to
-USB when they want to take the logs away: one copy, then sync, unmount,
-power-off, and "Unplug now". A write error stops further copies until the
+The stick is not written while a test runs. Save to USB copies the new
+bytes and leaves the stick mounted, so it can be pressed again. Eject
+copies anything still new, then syncs, unmounts, powers the stick off,
+and says "Unplug now". A write error stops further copies until the
 stick is unplugged. Power-off happens only after the volume is unmounted.
 """
 
@@ -527,6 +528,7 @@ class UsbLogMirror:
         self._flush_sources = flush_sources
 
         self._stop = threading.Event()
+        self._save = threading.Event()
         self._eject = threading.Event()
         self._wake = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -552,6 +554,7 @@ class UsbLogMirror:
         if not self.enabled or self.is_running:
             return
         self._stop.clear()
+        self._save.clear()
         self._eject.clear()
         self._wake.clear()
         self._eject_gate_needs_absence = False
@@ -573,13 +576,26 @@ class UsbLogMirror:
         with self._lock:
             return self._status
 
+    def request_save(self) -> None:
+        """Copy new log bytes and leave the stick mounted."""
+        if not self.enabled or not self.status().can_eject:
+            return
+        self._set_status(
+            STATE_MIRRORING,
+            "Saving…",
+            mount_path=self.status().mount_path,
+            can_eject=False,
+        )
+        self._save.set()
+        self._wake.set()
+
     def request_eject(self) -> None:
-        """Copy the logs once, then unmount so the stick can be unplugged."""
-        if not self.enabled:
+        """Copy anything still new, then unmount so the stick can be unplugged."""
+        if not self.enabled or not self.status().can_eject:
             return
         self._set_status(
             STATE_EJECTING,
-            "Saving logs to USB…",
+            "Ejecting…",
             mount_path=self.status().mount_path,
             can_eject=False,
         )
@@ -599,15 +615,19 @@ class UsbLogMirror:
         return "Insert a USB stick"
 
     def _ready_message(self) -> str:
-        return "Recording on the Pi. Press Save to USB to take the logs."
+        return "USB ready. Save to USB copies the new logs."
 
     def _run(self) -> None:
         while not self._stop.is_set():
             if self._eject.is_set():
                 self._eject.clear()
+                self._save.clear()
                 self._handle_eject()
                 if self._stop.is_set():
                     break
+            elif self._save.is_set():
+                self._save.clear()
+                self._handle_save()
             else:
                 self._watch_mount()
             self._wake.wait(self.interval_s)
@@ -641,6 +661,31 @@ class UsbLogMirror:
         self._set_status(
             STATE_READY,
             self._ready_message(),
+            mount_path=str(mount),
+            can_eject=True,
+            free_bytes=disk_free_bytes(mount),
+        )
+
+    def _handle_save(self) -> None:
+        """One copy. The stick stays mounted so Save can be pressed again."""
+        self._copy_available(final=True)
+        status = self.status()
+        if status.state in (STATE_ERROR, STATE_WAITING, STATE_DISABLED):
+            return
+        if self._writes_paused:
+            return
+        mount = self._active_mount()
+        if mount is None:
+            self._set_status(
+                STATE_WAITING,
+                self._waiting_message(),
+                can_eject=False,
+            )
+            self._emit("usb", "Save requested but no USB was mounted")
+            return
+        self._set_status(
+            STATE_READY,
+            "Saved. You can save again.",
             mount_path=str(mount),
             can_eject=True,
             free_bytes=disk_free_bytes(mount),
@@ -775,7 +820,16 @@ class UsbLogMirror:
             )
             return
 
-        if pending and not final:
+        # A Save or Eject already in progress keeps the buttons off until
+        # that handler finishes. A direct copy from idle still reports ready.
+        busy = self.status().state in (STATE_EJECTING, STATE_MIRRORING)
+        if self.status().state == STATE_EJECTING:
+            state = STATE_EJECTING
+            message = "Ejecting…"
+        elif busy:
+            state = STATE_MIRRORING
+            message = "Saving…"
+        elif pending and not final:
             state = STATE_CATCHING_UP
             message = f"Catching up on {mount}"
         else:
@@ -785,7 +839,7 @@ class UsbLogMirror:
             state,
             message,
             mount_path=str(mount),
-            can_eject=True,
+            can_eject=not busy,
             free_bytes=free,
         )
 

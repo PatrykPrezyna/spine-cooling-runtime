@@ -282,6 +282,11 @@ class SessionRecorder:
         status = mirror.status()
         return status.state, status.message, status.can_eject
 
+    def request_usb_save(self) -> None:
+        if self._usb_mirror is None:
+            return
+        self._usb_mirror.request_save()
+
     def request_usb_eject(self) -> None:
         if self._usb_mirror is None:
             return
