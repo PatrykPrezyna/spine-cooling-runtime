@@ -1348,7 +1348,7 @@ class CoolingRuntime(QObject):
             self._start_io_worker()
 
             self.ui.update_timer.start(self.update_interval_ms)
-            self.ui.show()
+            self.ui.present()
             self._refresh_usb_ui()
 
             if self.test_ui_enabled and self.sensor_injection is not None:

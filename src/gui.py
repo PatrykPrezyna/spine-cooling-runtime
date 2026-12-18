@@ -67,18 +67,148 @@ from PyQt6.QtWidgets import (
     QLineEdit,
     QSizePolicy, QTabBar, QTabWidget, QSpinBox, QDoubleSpinBox,
     QDialog, QScrollArea, QFrame,
+    QGraphicsScene, QGraphicsView,
 )
 from PyQt6.QtGui import (
     QPainter, QPen, QColor, QLinearGradient,
-    QFont, QPainterPath, QIcon, QPixmap,
+    QFont, QPainterPath, QIcon, QPixmap, QTransform,
 )
 
 
 # Target hardware: Raspberry Pi 800x480 touchscreen. The whole UI is laid out
 # for this exact resolution so layout never shifts between windowed and
-# fullscreen/frameless modes.
+# fullscreen/frameless modes. Touch Display 2 is a different size (720x1280
+# portrait, or that mode rotated), so fullscreen scales this frame to fit.
 SCREEN_WIDTH = 800
 SCREEN_HEIGHT = 480
+
+# Touch Display 2 modes: 5" and 7" are 720x1280, 10" is 1200x1920.
+# Landscape entries are the same panels after a desktop rotation.
+_TOUCH_DISPLAY_2_SIZES = frozenset({
+    (720, 1280),
+    (1280, 720),
+    (1200, 1920),
+    (1920, 1200),
+})
+
+
+def _screen_pixel_size(screen) -> tuple[int, int]:
+    size = screen.size()
+    return int(size.width()), int(size.height())
+
+
+def is_touch_display_2(screen) -> bool:
+    """True when ``screen`` is a Touch Display 2 mode.
+
+    The original 800x480 DSI panel is not included, so that display stays
+    unscaled. Matching is by size because a rotated panel is still the same
+    display (720x1280 becomes 1280x720).
+    """
+    if screen is None:
+        return False
+    return _screen_pixel_size(screen) in _TOUCH_DISPLAY_2_SIZES
+
+
+def preferred_fullscreen_screen(screens=None, primary=None):
+    """Screen fullscreen should cover.
+
+    The DSI touch panel wins over an HDMI monitor that happens to be primary.
+    A panel already in a Touch Display 2 mode wins next. Any other desktop
+    keeps the primary screen.
+    """
+    if screens is None:
+        app = QApplication.instance()
+        screens = list(app.screens()) if app is not None else []
+        if primary is None and app is not None:
+            primary = app.primaryScreen()
+    screens = list(screens)
+    if not screens:
+        return primary
+
+    def rank(screen) -> tuple[int, int]:
+        name = str(screen.name() or "").upper()
+        size = _screen_pixel_size(screen)
+        return (1 if "DSI" in name else 0, 1 if size in _TOUCH_DISPLAY_2_SIZES else 0)
+
+    best = max(screens, key=rank)
+    if rank(best) == (0, 0):
+        if primary is not None:
+            return primary
+    return best
+
+
+def content_fit(view_w: int, view_h: int) -> float:
+    """Largest scale that keeps the 800x480 layout inside the view."""
+    if view_w <= 0 or view_h <= 0:
+        return 1.0
+    return min(view_w / SCREEN_WIDTH, view_h / SCREEN_HEIGHT)
+
+
+def fit_transform(view_w: float, view_h: float) -> QTransform:
+    """Map the 800x480 layout onto ``view_w`` x ``view_h``, centered."""
+    scale = content_fit(int(view_w), int(view_h))
+    transform = QTransform()
+    transform.translate(view_w / 2.0, view_h / 2.0)
+    transform.scale(scale, scale)
+    transform.translate(-SCREEN_WIDTH / 2.0, -SCREEN_HEIGHT / 2.0)
+    return transform
+
+
+class _FittedContentView(QGraphicsView):
+    """Draw the fixed 800x480 UI scaled to the Touch Display 2 panel.
+
+    The widgets stay at 800x480, so the layout does not reflow. Touch events
+    go through the graphics view and land on the same widgets.
+    """
+
+    def __init__(self, content: QWidget):
+        super().__init__()
+        self.setFrameShape(QFrame.Shape.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.setTransformationAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.ViewportAnchor.NoAnchor)
+        self.setRenderHints(
+            QPainter.RenderHint.Antialiasing
+            | QPainter.RenderHint.TextAntialiasing
+            | QPainter.RenderHint.SmoothPixmapTransform
+        )
+        self.setStyleSheet("background: #b7c4d0; border: none;")
+        self.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
+        self.setMinimumSize(0, 0)
+        self.setViewportUpdateMode(QGraphicsView.ViewportUpdateMode.FullViewportUpdate)
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        scene = QGraphicsScene(self)
+        scene.setSceneRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)
+        scene.setBackgroundBrush(QColor("#b7c4d0"))
+        self.setScene(scene)
+        self.setSceneRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT)
+        scene.addWidget(content)
+
+    def minimumSizeHint(self) -> QSize:
+        # The embedded frame is 800px wide. The panel can be narrower
+        # (Touch Display 2 portrait is 720). Don't force the window wider.
+        return QSize(0, 0)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._refit()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._refit()
+
+    def _refit(self) -> None:
+        view_w = self.viewport().width()
+        view_h = self.viewport().height()
+        if view_w < 2 or view_h < 2:
+            return
+        # An explicit matrix keeps the frame centered. fitInView plus the
+        # view alignment leaves it stuck to the top-left of the panel.
+        self.setTransform(fit_transform(view_w, view_h))
+        self.horizontalScrollBar().setRange(0, 0)
+        self.verticalScrollBar().setRange(0, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -4460,10 +4590,6 @@ class AppWindow(QMainWindow):
         self._create_widgets()
         self._setup_layout()
         self._setup_timer()
-        if self._fullscreen_requested:
-            # Enter fullscreen only after widgets/layout exist so the inner
-            # 800x480 content frame is built before the OS takes over geometry.
-            self.showFullScreen()
 
     @staticmethod
     def _temperature_sensor_names_from_config(config: dict) -> list[str]:
@@ -4532,6 +4658,10 @@ class AppWindow(QMainWindow):
         self.setWindowTitle(f"Spine Cooling Runtime {__version__}")
         ui_config = self.config.get("ui", {})
         self._fullscreen_requested = bool(ui_config.get("fullscreen", False))
+        self._fullscreen_screen = None
+        self._fullscreen_pin_attempts = 0
+        self._fit_view = None
+        self._content_frame = None
         if self._fullscreen_requested:
             self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         else:
@@ -4612,9 +4742,13 @@ class AppWindow(QMainWindow):
             self._center_on_screen()
 
     def _center_on_screen(self):
-        screen = QApplication.primaryScreen().geometry()
-        x = max(0, (screen.width() - SCREEN_WIDTH) // 2)
-        y = max(0, (screen.height() - SCREEN_HEIGHT) // 2)
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        frame = self.frameGeometry()
+        x = area.x() + max(0, (area.width() - frame.width()) // 2)
+        y = area.y() + max(0, (area.height() - frame.height()) // 2)
         self.move(x, y)
     
     def _create_tabbed_page(
@@ -4964,19 +5098,13 @@ class AppWindow(QMainWindow):
         toggles between windowed and fullscreen sizes — only the gray
         margins around the frame change.
         """
-        outer = QWidget()
-        self.setCentralWidget(outer)
-        outer_layout = QGridLayout(outer)
-        outer_layout.setContentsMargins(0, 0, 0, 0)
-        outer_layout.setSpacing(0)
-        outer_layout.setRowStretch(0, 1)
-        outer_layout.setRowStretch(2, 1)
-        outer_layout.setColumnStretch(0, 1)
-        outer_layout.setColumnStretch(2, 1)
-
         content_frame = QWidget()
         content_frame.setFixedSize(SCREEN_WIDTH, SCREEN_HEIGHT)
-        outer_layout.addWidget(content_frame, 1, 1, Qt.AlignmentFlag.AlignCenter)
+        # The frame is reparented into a graphics view on Touch Display 2,
+        # which is outside this window's stylesheet scope.
+        content_frame.setStyleSheet(self.styleSheet())
+        self._content_frame = content_frame
+        self._set_content_host(False)
 
         main_layout = QVBoxLayout(content_frame)
         main_layout.setContentsMargins(8, 5, 8, 5)
@@ -5015,7 +5143,39 @@ class AppWindow(QMainWindow):
         main_layout.addWidget(self.state_buttons_row)
 
         self._show_main_view()
-    
+
+    def _set_content_host(self, fitted: bool) -> None:
+        """Center the 800x480 frame, or scale it to the touch panel."""
+        if self._content_frame is None:
+            return
+        if (
+            self.centralWidget() is not None
+            and fitted == (self._fit_view is not None)
+        ):
+            return
+        frame = self._content_frame
+        frame.setParent(None)
+        outer = QWidget()
+        outer.setMinimumSize(0, 0)
+        if fitted:
+            view = _FittedContentView(frame)
+            layout = QVBoxLayout(outer)
+            layout.setContentsMargins(0, 0, 0, 0)
+            layout.setSpacing(0)
+            layout.addWidget(view)
+            self._fit_view = view
+        else:
+            self._fit_view = None
+            outer_layout = QGridLayout(outer)
+            outer_layout.setContentsMargins(0, 0, 0, 0)
+            outer_layout.setSpacing(0)
+            outer_layout.setRowStretch(0, 1)
+            outer_layout.setRowStretch(2, 1)
+            outer_layout.setColumnStretch(0, 1)
+            outer_layout.setColumnStretch(2, 1)
+            outer_layout.addWidget(frame, 1, 1, Qt.AlignmentFlag.AlignCenter)
+        self.setCentralWidget(outer)
+
     def _setup_timer(self):
         """Setup update timer"""
         self.update_timer = QTimer(self)
@@ -5077,19 +5237,11 @@ class AppWindow(QMainWindow):
 
     def _toggle_window_mode(self) -> None:
         """Toggle between fullscreen and fixed-size windowed mode."""
-        if self.isFullScreen():
-            self.setWindowFlags(Qt.WindowType.Window)
-            self.showNormal()
-            self.setFixedSize(SCREEN_WIDTH, SCREEN_HEIGHT)
-            self._center_on_screen()
-        else:
-            self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-            self.showFullScreen()
-        self._update_window_mode_toggle_button()
+        self._set_fullscreen_mode(not self._fullscreen_requested)
 
     def _update_window_mode_toggle_button(self) -> None:
         """Show an icon for the window mode the button switches to."""
-        if self.isFullScreen():
+        if self._fullscreen_requested:
             self.window_mode_toggle_button.setIcon(_header_restore_window_icon(20))
             self.window_mode_toggle_button.setToolTip("Exit fullscreen")
         else:
@@ -5428,36 +5580,98 @@ class AppWindow(QMainWindow):
 
     def keyPressEvent(self, event):
         """Allow toggling fullscreen (F11) and leaving it (Esc)."""
-        if event.key() == Qt.Key.Key_Escape and self.isFullScreen():
+        if event.key() == Qt.Key.Key_Escape and self._fullscreen_requested:
             self._set_fullscreen_mode(False)
             event.accept()
             return
         if event.key() == Qt.Key.Key_F11:
-            self._set_fullscreen_mode(not self.isFullScreen())
+            self._set_fullscreen_mode(not self._fullscreen_requested)
             event.accept()
             return
         super().keyPressEvent(event)
 
+    def present(self) -> None:
+        """Show the window. Fullscreen covers the touch panel.
+
+        ``show()`` after ``showFullScreen()`` drops fullscreen on the Pi
+        desktop, which leaves an 800x480 window on Touch Display 2.
+        """
+        if self._fullscreen_requested:
+            self._set_fullscreen_mode(True)
+        else:
+            self.show()
+            self._center_on_screen()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._fullscreen_requested:
+            QTimer.singleShot(0, self._pin_fullscreen_geometry)
+
+    def _pin_fullscreen_geometry(self) -> None:
+        """Re-apply fullscreen once the compositor has mapped the window."""
+        if not self._fullscreen_requested or not self.isVisible():
+            return
+        if self._fullscreen_pin_attempts >= 3:
+            return
+        screen = self._fullscreen_screen or self.screen()
+        if screen is None:
+            return
+        geo = screen.geometry()
+        if self.isFullScreen() and self.size() == geo.size():
+            return
+        self._fullscreen_pin_attempts += 1
+        self._apply_fullscreen_on(screen)
+
+    def _apply_fullscreen_on(self, screen) -> None:
+        """Cover ``screen``. Scale the UI when that screen is Touch Display 2."""
+        self._fullscreen_screen = screen
+        fitted = is_touch_display_2(screen)
+        self._set_content_host(fitted)
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(self._QWIDGET_SIZE_MAX, self._QWIDGET_SIZE_MAX)
+        if screen is not None:
+            self.winId()
+            handle = self.windowHandle()
+            if handle is not None:
+                handle.setScreen(screen)
+            geo = screen.geometry()
+            # Wayland sizes a frameless window to its 800x480 hint and ignores
+            # the fullscreen request. Pin both limits to the panel size.
+            # Portrait Touch Display 2 is only 720px wide, which is allowed
+            # because the fitted view does not force an 800px minimum.
+            can_pin = fitted or (
+                geo.width() >= SCREEN_WIDTH and geo.height() >= SCREEN_HEIGHT
+            )
+            if can_pin:
+                self.setMinimumSize(geo.size())
+                self.setMaximumSize(geo.size())
+            self.setGeometry(geo)
+        self.showFullScreen()
+        self._update_window_mode_toggle_button()
+
     def _set_fullscreen_mode(self, fullscreen: bool):
         """Toggle between fullscreen frameless and windowed 800x480.
 
-        The inner ``content_frame`` always stays at ``SCREEN_WIDTH`` x
-        ``SCREEN_HEIGHT``, so this only changes how much gray padding is
-        drawn around it — it does not reflow the UI.
+        The inner content frame always stays at ``SCREEN_WIDTH`` x
+        ``SCREEN_HEIGHT``. On Touch Display 2 that frame is scaled to the
+        panel; on the original 800x480 display only the gray margin changes.
         """
         self._fullscreen_requested = bool(fullscreen)
+        self._fullscreen_pin_attempts = 0
         if self._fullscreen_requested:
-            self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-            # Drop the windowed-mode fixed size so the WM can stretch us.
+            screen = preferred_fullscreen_screen()
+            self._apply_fullscreen_on(screen)
+        else:
+            self._fullscreen_screen = None
+            self._set_content_host(False)
+            self.setWindowFlags(Qt.WindowType.Window)
             self.setMinimumSize(0, 0)
             self.setMaximumSize(self._QWIDGET_SIZE_MAX, self._QWIDGET_SIZE_MAX)
-            self.showFullScreen()
-        else:
-            self.setWindowFlags(Qt.WindowType.Window)
             self.setFixedSize(SCREEN_WIDTH, SCREEN_HEIGHT)
             self.showNormal()
             self._center_on_screen()
-        self._update_window_mode_toggle_button()
+            self._update_window_mode_toggle_button()
     
     def closeEvent(self, event):
         """Handle window close event."""
@@ -5481,7 +5695,7 @@ if __name__ == "__main__":
 
     app = QApplication(sys.argv)
     window = AppWindow(config)
-    window.show()
+    window.present()
 
     def _feed_random_update():
         states = {
